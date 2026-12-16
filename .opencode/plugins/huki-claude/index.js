@@ -4,6 +4,12 @@ import { homedir, tmpdir } from "node:os";
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
+/** Foreign native tasks do not become this window's work;malformed data stays unknown. */
+export function фонПереходаOpenCode(value,id){
+  if(!Array.isArray(value)||value.some(v=>!v||typeof v!=="object"||Array.isArray(v)||v.sessionID!==undefined&&typeof v.sessionID!=="string"))return null;
+  return value.filter(v=>!v.sessionID||v.sessionID===id);
+}
+
 /** Конец хода не доказывает успешность обязательных Stop. Ошибка и повтор закрывают переход. */
 export function стопРазрешаетПереход(results, repeats, reason, stopped, background) {
   if (repeats !== 0 || reason || stopped || !Array.isArray(background) || background.length || !Array.isArray(results) || !results.length) return false;
@@ -1596,12 +1602,23 @@ export default {
     const ЭПОХИ_ПОРОГА = new Map();
     const СЖАТИЯ_ПОРОГА = new Map();
     let переходСмены = null;
+    let нуженСтартПерехода = () => false;
     try {
       const ядро = плагиныClaude(папка).find(p => p.имя.startsWith("protokol-smeny@"));
       const modulePath = ядро && join(ядро.корень, "scripts/lib/perehod-opencode-router.mjs");
       if (modulePath && existsSync(modulePath)) {
         const { роутерПереходаOpenCode } = await import(pathToFileURL(modulePath).href);
-        переходСмены = роутерПереходаOpenCode(ctx, папка);
+        переходСмены = роутерПереходаOpenCode(ctx, папка, { projectTrusted: !общаяКопия });
+        const {профильOpenCode}=await import(pathToFileURL(join(ядро.корень,"scripts/lib/perehod-opencode-profiles.mjs")).href);
+        const {политикаПерехода}=await import(pathToFileURL(join(ядро.корень,"scripts/lib/perehod-policy.mjs")).href);
+        const {папкаСостояния}=await import(pathToFileURL(join(ядро.корень,"scripts/lib/sostoyanie.mjs")).href);
+        const {обычныйJSON}=await import(pathToFileURL(join(ядро.корень,"scripts/lib/perehod-portable.mjs")).href);
+        нуженСтартПерехода = sid => {
+          if(!/^ses_[A-Za-z0-9]{1,75}$/.test(sid)||!политикаПерехода(папка,"opencode"))return false;
+          const профиль=профильOpenCode(папка,{projectTrusted:!общаяКопия});if(!профиль)return false;
+          const epoch=обычныйJSON(join(папкаСостояния(папка),"perehod-epoch-"+sid+".json"));
+          return !epoch||epoch.id!==sid||epoch.cwd!==realpathSync.native(папка)||!Number.isSafeInteger(epoch.epochAt)||epoch.epochAt<=0||профиль==="redaktum"&&(!Number.isSafeInteger(epoch.nativeStartAt)||epoch.nativeStartAt<=0);
+        };
       }
     } catch (error) { лог("переход-загрузка-сбой", { тип: String(error.name) }); }
 
@@ -1803,6 +1820,10 @@ export default {
     } catch {}
 
     const выполнить = async (событие, значение, вход, допСреда) => {
+      if(событие==="PreToolUse"){
+        const why=переходСмены?.protect(вход);
+        if(why)return [{код:0,stdout:JSON.stringify({hookSpecificOutput:{hookEventName:"PreToolUse",permissionDecision:"deny",permissionDecisionReason:why}}),stderr:"",мс:0,хук:{команда:"protocol-transition-state"}}];
+      }
       const хуки = хукиСобытия(папка, событие, значение);
       if (!хуки.length) return [];
       const модель = окнаМоделей.get(вход.session_id);
@@ -1901,6 +1922,7 @@ export default {
     const sessionStart = async (sid, источник, сообщения) => {
       const путь = await стенограмма(sid, сообщения);
       ЭПОХИ_ПОРОГА.set(sid, источник + "-" + Date.now());
+      const попыткаВхода = await переходСмены?.beginStart(sid, источник);
       const итоги = await выполнить("SessionStart", источник, { ...основаВхода(sid, "SessionStart", путь), source: источник });
       const контекст = итоги.map((р) => контекстОтвета(р)).filter(Boolean);
       if (безПаспорта()) {
@@ -1919,7 +1941,7 @@ export default {
         await хранилище.set("старт", все);
         await подрезать("старт", ХРАНИТЬ_ОКОН);
       });
-      try { await переходСмены?.start(sid, источник); }
+      try { await переходСмены?.start(sid, источник, попыткаВхода, итоги.length > 0 && итоги.every(р => р.код === 0 && !р.ошибка)); }
       catch (error) { лог("переход-эпоха-сбой", { sid: хвост(sid), тип: String(error.name) }); }
     };
 
@@ -1954,6 +1976,9 @@ export default {
           // повторял resume (находка слепого ревизора 25.11), а повторный resume сбрасывал счёт входа в смену.
           else if (!обработатьСжатие && всяДоПроцесса && !приветствованПроцессом) повод = "resume";
           else if (!знакомо && !обработатьСжатие) повод = "resume"; // окно с историей, впервые увиденное плагином
+          // A real native callback after enabling/upgrading the protocol must establish its first own epoch.
+          // Resume is emitted through the ordinary project hooks; existing admission is never manufactured.
+          if(!повод&&!обработатьСжатие&&нуженСтартПерехода(sid))повод="resume";
           if (повод) await sessionStart(sid, повод, м);
           else if (!обработатьСжатие && !ПРИВЕТСТВОВАНО_В_ПРОЦЕССЕ.has(sid)) {
             ПРИВЕТСТВОВАНО_В_ПРОЦЕССЕ.add(sid);
@@ -2369,8 +2394,9 @@ export default {
         if (к.агент) return; // у подагента Stop не свой (SubagentStop), как у Claude
         // Stop идёт всегда, и при живой фоновой работе — как у Claude Code: фон отдаётся полем background_tasks, а приборы
         // линий его не читают. Прежний пропуск («хук придёт снова») оставлял ход без сверки — находка опровергателя 25.11.
-        const фоновые = (Array.isArray(event.background) ? event.background : []).filter((ф) => ф && (!ф.sessionID || ф.sessionID === sid));
-        try { await переходСмены?.idle(sid, Array.isArray(event.background) ? фоновые : null, false); }
+        const авторитетныйФон = фонПереходаOpenCode(event.background,sid);
+        const фоновые = авторитетныйФон ?? [];
+        try { await переходСмены?.idle(sid, авторитетныйФон, false); }
         catch (error) { лог("переход-stop-учёт-сбой", { sid: хвост(sid), тип: String(error.name) }); }
         const м = await сообщенияОкна(sid);
         const путь = await стенограмма(sid, м);
@@ -2425,7 +2451,7 @@ export default {
         const причина = [...new Set(причины.filter(Boolean))].join("\n\n");
         if (упалМолча.length) положитьРазово(sid, `⚠️ Хук Stop не сработал — сверка конца хода не прошла: ${упалМолча.join("; ")}. Доложи владельцу и запиши строку в журнал смены.`);
         if (!причина || неДержать) {
-          try { await переходСмены?.idle(sid, Array.isArray(event.background) ? фоновые : null, стопРазрешаетПереход(итоги, держаний, причина, неДержать, event.background), держаний > 0); }
+          try { await переходСмены?.idle(sid, авторитетныйФон, стопРазрешаетПереход(итоги, держаний, причина, неДержать, авторитетныйФон), держаний > 0); }
           catch (error) { лог("переход-stop-учёт-сбой", { sid: хвост(sid), тип: String(error.name) }); }
           ДЕРЖАНИЯ.set(sid, 0);
           return;

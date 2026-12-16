@@ -26,7 +26,7 @@ export function транспортOpenCode(ctx, { source, effectiveAgent, refres
       return ctx.session.create({
         title: "Продолжение смены", model: structuredClone(source.model), agent: original.agent,
         ...(source.permissions === undefined ? {} : { permissions: structuredClone(source.permissions) }),
-        metadata: { protocolTransfer: { sourceID: original.id, key: plan.key } },
+        metadata: { protocolTransfer: { sourceID: original.id, key: plan.key, ...(plan.knowledgeTransfer ? { knowledgeTransfer: plan.knowledgeTransfer } : {}) } },
       });
     },
     async read(id) {

@@ -1,4 +1,5 @@
 Source: https://github.com/alraune07/protokol-smeny
-Version: 0.12.10
-Standalone distribution; no private repository history or workstation data.
+Version: 0.12.11
+Standalone common code and templates; no private repository history or workstation data.
+OpenCode bridge includes reactive native-resume adoption for already open sessions.
 Copyright and license: LICENSE

@@ -1,13 +1,13 @@
-{
-  "name": "protokol-smeny-public",
-  "owner": {
-    "name": "Protocol maintainers"
-  },
-  "plugins": [
-    {
-      "name": "protokol-smeny",
-      "source": "./plugins/protokol-smeny",
-      "description": "Shared shift protocol"
-    }
-  ]
+{
+  "name": "protokol-smeny-public",
+  "owner": {
+    "name": "alraune07"
+  },
+  "plugins": [
+    {
+      "name": "protokol-smeny",
+      "source": "./plugins/protokol-smeny",
+      "description": "Shared shift protocol"
+    }
+  ]
 }

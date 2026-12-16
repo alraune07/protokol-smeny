@@ -74,7 +74,7 @@ export async function выполнитьПереход(input, { store, transport
   if (plan.action === "verify-entry") {
     const successor = await transport.read(plan.successorID);
     const accepted = принятьВход(first, successor, await transport.readEntry(plan.successorID), plan.successorID);
-    if (accepted.action === "done") await store.write(first.key, accepted);
+    if (accepted.action === "done") await store.write(first.key, { ...previous, ...accepted });
     return accepted;
   }
   if (plan.action !== "create") return plan;
@@ -86,7 +86,7 @@ export async function выполнитьПереход(input, { store, transport
     if (оценитьПереход(refreshed).action !== "create" || refreshed.receipt?.at !== plan.exitAt || оценитьПереход(refreshed).knowledgeTransfer !== plan.knowledgeTransfer || ключПерехода(refreshed.session) !== plan.key ||
         !таЖеМодель(refreshed.session.model, plan.model) || refreshed.session.effort !== plan.effort ||
         refreshed.session.agent !== plan.agent || refreshed.session.permissionsFingerprint !== plan.permissionsFingerprint) {
-      await store.write(plan.key, { ...creating, phase: "failed", reason: "conditions-changed" });
+      await store.write(plan.key, { ...creating, phase: "failed", reason: "conditions-changed", notCreated: true });
       return отказ("conditions-changed");
     }
     const result = await transport.create(plan);
