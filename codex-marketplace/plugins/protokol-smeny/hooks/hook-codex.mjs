@@ -278,6 +278,8 @@ function run(input) {
 let input;
 try {
   input = JSON.parse(readFileSync(0, "utf8"));
+  // Один удостоверенный путь для всех Stop-веток и независимого Desktop reader.
+  if (input.hook_event_name === "Stop") input = входыПрибора(input)[0];
   const ordinary = run(input);
   let result = ordinary;
   if (!process.exitCode && ordinary?.continue !== false && !запретПрибора(ordinary)) {

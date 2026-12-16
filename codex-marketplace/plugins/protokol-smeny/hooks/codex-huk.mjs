@@ -82,15 +82,17 @@ function строкиСвоегоОкна(вход) {
       const match = /^([a-f0-9]{8})-([a-f0-9]{4})-7[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.exec(вход.session_id);
       if (!match) return null;
       const время = parseInt(match[1] + match[2], 16);
+      const кандидаты = [];
       for (const день of [0, -1, 1]) {
         const дата = new Date(время + день * 86400000).toISOString().slice(0, 10).replaceAll("-", "/");
         const каталог = resolve(process.env.CODEX_HOME || resolve(homedir(), ".codex"), "sessions", дата);
         let имена;
-        try { имена = readdirSync(каталог); } catch { continue; }
+        try { имена = readdirSync(каталог); } catch (error) { if (error.code === "ENOENT") continue; return null; }
         const записи = имена.filter(n => n.startsWith("rollout-") && n.endsWith("-" + вход.session_id + ".jsonl"));
-        if (записи.length > 1) return null;
-        if (записи.length) { файл = resolve(каталог, записи[0]); break; }
+        кандидаты.push(...записи.map(имя => resolve(каталог, имя)));
+        if (кандидаты.length > 1) return null;
       }
+      if (кандидаты.length === 1) файл = кандидаты[0];
     }
     if (!файл) return null;
     const путь = realpathSync(файл.startsWith("file:") ? fileURLToPath(файл) : файл);
@@ -151,7 +153,8 @@ export function памятьCodex(вход, запись) {
 }
 
 export function сообщениеФонаCodex(вход) {
-  if (вход?.hook_event_name !== "Stop" || вход.stop_hook_active === true || вход.permission_mode === "plan" || !вход.turn_id ||
+  if (вход?.hook_event_name !== "Stop" || вход.stop_hook_active === true || вход.permission_mode === "plan" || вход.continue === false ||
+      ["cancelled", "canceled", "user_cancelled", "interrupted"].includes(вход.reason) || !вход.turn_id ||
       typeof вход.transcript_path !== "string" || !вход.transcript_path || !вход.session_id) return "";
   const строки = строкиСвоегоОкна(вход)?.строки;
   if (!строки) return "";

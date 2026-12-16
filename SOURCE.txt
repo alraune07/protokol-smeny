@@ -1,4 +1,4 @@
 Source: https://github.com/alraune07/protokol-smeny
-Version: 0.12.9
+Version: 0.12.10
 Standalone distribution; no private repository history or workstation data.
 Copyright and license: LICENSE
