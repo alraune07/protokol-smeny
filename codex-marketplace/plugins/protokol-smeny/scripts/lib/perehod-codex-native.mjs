@@ -1,0 +1,347 @@
+/** Извлечение только управляющих полей собственной нативной стенограммы, без аккаунтов и env. */
+import { createHash } from "node:crypto";
+import { spawnSync } from "node:child_process";
+import { closeSync, existsSync, fstatSync, lstatSync, openSync, readFileSync, readSync, realpathSync } from "node:fs";
+import { homedir } from "node:os";
+import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { обычныйJSON, свидетельстваPortable } from "./perehod-portable.mjs";
+import { найтиНастройки } from "./nastroyki.mjs";
+import { порогПроекта } from "./porog.mjs";
+
+const canonical = value => Array.isArray(value) ? value.map(canonical) : value && typeof value === "object" ?
+  Object.fromEntries(Object.keys(value).sort().map(k => [k, canonical(value[k])])) : value;
+const stamp = value => { const n = Date.parse(value ?? ""); return Number.isSafeInteger(n) && n > 0 ? n : 0; };
+/** Читает существующие свидетельства lifecycle; не создаёт SessionStart и не правит следы.
+ * Нативные compact и старт из session_meta дополнительно учитывает потоковый reader ниже.
+ */
+export function входПереходаCodex(input, { line = "", data = process.env.PLUGIN_DATA } = {}) {
+  try {
+    const cwd = realpathSync.native(input.cwd), id = input.session_id, hash = value => createHash("sha256").update(value).digest("hex");
+    let epoch = 0;
+    const text = file => {
+      try { const s = lstatSync(file); return s.isFile() && !s.isSymbolicLink() && s.nlink === 1 && s.size <= 4 * 1024 * 1024 && relative(file, realpathSync.native(file)) === "" ? readFileSync(file, "utf8") : ""; } catch { return ""; }
+    };
+    const update = value => { const time = stamp(value); if (time > epoch && time <= Date.now() + 1000) epoch = time; };
+    const home = process.env.CODEX_HOME || join(homedir(), ".codex");
+    const base = data && isAbsolute(data) ? data : join(home, "protokol-codex-data");
+    const events = join(base, hash(process.platform === "win32" ? cwd.toLowerCase() : cwd), hash(id), "события.jsonl");
+    for (const row of text(events).split("\n")) {
+      let r; try { r = JSON.parse(row); } catch { continue; }
+      if (r.сессия === id && (r.событие === "PostCompact" || (r.событие === "SessionStart" && ["startup", "resume", "compact"].includes(r.источник)))) update(r.когда);
+    }
+    const traces = [join(cwd, ".claude/sled-hooka-szhatiya.log")];
+    if (line === "sonentis") {
+      const key = createHash("sha1").update(cwd.replaceAll("\\", "/").replace(/\/+$/, "").toLowerCase()).digest("hex").slice(0, 12);
+      traces.push(join(homedir(), ".claude/otmetki-sonentis", "sled-" + key + ".log"));
+    }
+    for (const trace of traces) for (const row of text(trace).split("\n")) {
+      const [at, source, session] = row.trimEnd().split("\t");
+      if (session === id && ["startup", "resume", "compact"].includes(source)) update(at);
+    }
+    const montage = обычныйJSON(join(cwd, ".codex/montazh/state/sessions", id, "session.json"));
+    if (montage?.session_id === id) update(montage.epoch);
+    return { ...input, границаCodex: epoch ? new Date(epoch).toISOString() : undefined };
+  } catch { return input; }
+}
+function relevant(prefix) {
+  const types = [...prefix.matchAll(/"type"\s*:\s*"([^"\\]+)"/g)].map(m => m[1]);
+  if (["session_meta", "turn_context", "world_state", "compacted"].includes(types[0])) return true;
+  if (types[0] === "response_item") return types[1] === "function_call_output" ||
+    (types[1] === "message" && !/"role"\s*:\s*"(?:assistant|developer|system)"/.test(prefix));
+  if (types[0] === "event_msg") return ["token_count", "task_started", "turn_aborted", "turn_cancelled", "context_compacted", "thread_settings_applied", "error"].includes(types[1]) ||
+    (types[1] === "item_completed" && (!types[2] || ["CommandExecution", "FileChange", "HookPrompt"].includes(types[2])));
+  return false;
+}
+/** История может быть сотни МБ. Держим только один ограниченный управляющий JSONL-элемент.
+ * Большие reasoning/tool-output строки пропускаем потоково, а неизвестную огромную управляющую строку не принимаем.
+ */
+function* записи(file) {
+  const fd = openSync(file, "r");
+  try {
+    const size = fstatSync(fd).size, chunk = Buffer.alloc(65536);
+    let offset = 0, parts = [], length = 0, prefix = Buffer.alloc(0), skip = false, oversized = false;
+    while (offset < size) {
+      const count = readSync(fd, chunk, 0, Math.min(chunk.length, size - offset), offset); if (!count) throw new Error("Native log changed while reading");
+      offset += count; let start = 0;
+      while (start < count) {
+        const found = chunk.indexOf(10, start), end = found >= 0 && found < count ? found : count;
+        const piece = chunk.subarray(start, end);
+        if (prefix.length < 8192) prefix = Buffer.concat([prefix, piece.subarray(0, 8192 - prefix.length)]);
+        if (prefix.length >= 8192 && !relevant(prefix.toString("utf8"))) { skip = true; parts = []; }
+        if (!skip && !oversized) {
+          length += piece.length;
+          if (length > 8 * 1024 * 1024) { oversized = true; parts = []; }
+          else parts.push(Buffer.from(piece));
+        }
+        if (end < count) {
+          if (relevant(prefix.toString("utf8"))) {
+            if (oversized) throw new Error("Native control record exceeds bounded parser");
+            if (!skip && length) yield JSON.parse(Buffer.concat(parts, length).toString("utf8"));
+          }
+          parts = []; length = 0; prefix = Buffer.alloc(0); skip = false; oversized = false;
+        }
+        start = end + 1;
+      }
+    }
+    if (prefix.length) throw new Error("Native log has an incomplete last record");
+  } finally { closeSync(fd); }
+}
+/** Не приравниваем произвольную оболочку со словом vyhod к штатному выходу. */
+export function штатнаяКомандаВыходаCodex(command, cwd, id, projectTrusted = false) {
+  try {
+    let text = command;
+    if (Array.isArray(command)) {
+      const shell = basename(String(command[0]).replaceAll("\\", "/")).toLowerCase();
+      if (/^(?:pwsh|powershell|bash|sh|cmd)(?:\.exe)?$/.test(shell)) {
+        const index = command.findIndex(a => ["-command", "-c", "-lc", "/c"].includes(String(a).toLowerCase()));
+        if (index < 0 || index !== command.length - 2) return false;
+        text = command[index + 1];
+      } else text = command.map(x => JSON.stringify(String(x))).join(" ");
+    }
+    if (typeof text !== "string" || text.length > 8192) return false;
+    const tokens = text.match(/"[^"\r\n]*"|'[^'\r\n]*'|[^\s"']+/g) ?? [];
+    if (text.replace(/"[^"\r\n]*"|'[^'\r\n]*'|[^\s"']+/g, "").trim()) return false;
+    const args = tokens.map(t => /^["']/.test(t) ? t.slice(1, -1) : t);
+    if (args[0] === "&") args.shift();
+    if (args.some(t => /[\r\n;&|<>`]/.test(t))) return false;
+    const binary = basename(String(args.shift()).replaceAll("\\", "/")).toLowerCase();
+    if (projectTrusted && /^npm(?:\.cmd|\.exe)?$/.test(binary)) {
+      const [action, script, ...rest] = args;
+      if (action !== "run" || !["vyhod", "vyhod-son"].includes(script)) return false;
+      const scripts = обычныйJSON(join(cwd, "package.json"), 1024 * 1024)?.scripts;
+      const body = scripts?.[script];
+      if (typeof body !== "string" || !/^node(?:\.exe)?\s+/i.test(body) || scripts["pre" + script] || scripts["post" + script]) return false;
+      if (rest[0] === "--") rest.shift();
+      return штатнаяКомандаВыходаCodex(body + " " + rest.join(" "), cwd, id, true);
+    }
+    if (/^node(?:\.exe)?$/.test(binary)) {
+      const script = realpathSync.native(resolve(cwd, args.shift() ?? ""));
+      const allowed = [fileURLToPath(new URL("../vyhod.mjs", import.meta.url)),
+        ...(projectTrusted ? [join(cwd, "scripts/smena-vyhod.mjs"), join(cwd, "scripts/smena-vyhod-sonentis.mjs")] : [])]
+        .flatMap(p => { try { return [realpathSync.native(p)]; } catch { return []; } });
+      if (!allowed.includes(script)) return false;
+      const normalized = [...args];
+      const session = normalized.indexOf("--сессия");
+      if (session >= 0) { if (normalized[session + 1] !== id) return false; normalized.splice(session, 2); }
+      return normalized.length === 1 && normalized[0] === "--сдаю";
+    }
+    if (projectTrusted && /^python(?:3(?:\.13)?)?(?:\.exe)?$/.test(binary)) {
+      if (args[0] === "-X" && args[1] === "utf8") args.splice(0, 2);
+      const script = realpathSync.native(resolve(cwd, args.shift() ?? ""));
+      const operations = [["--session", id, "end", "--sdayu"], ["--session", id, "mt", "zhurnal", "--sdat"], ["--session", id, "mt", "--", "zhurnal", "--sdat"]];
+      return script === realpathSync.native(join(cwd, ".codex/montazh/montazh.py")) && operations.some(operation => JSON.stringify(operation) === JSON.stringify(args));
+    }
+  } catch { /* неизвестный исход не подтверждает штатный выход */ }
+  return false;
+}
+export function отпечатокПравCodex(context, id, meta = {}) {
+  if (!context?.permission_profile || !context.active_permission_profile?.id || !context.approval_policy || !context.approvals_reviewer || !Array.isArray(meta.runtime_workspace_roots)) return null;
+  const normalize = value => {
+    if (typeof value === "string") {
+      const path = value.replaceAll("\\", "/").replace(/^\/\/\?\//, "");
+      const escaped = id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      return path.replace(new RegExp("/\\.codex/visualizations/\\d{4}/\\d{2}/\\d{2}/" + escaped + "(?=/|$)", "i"), "/.codex/visualizations/<own-session>");
+    }
+    if (Array.isArray(value)) return value.map(normalize);
+    return value && typeof value === "object" ? Object.fromEntries(Object.entries(value).map(([k, v]) => [k, normalize(v)])) : value;
+  };
+  return createHash("sha256").update(JSON.stringify(canonical(normalize({
+    profile: context.permission_profile, active: context.active_permission_profile,
+    approval: context.approval_policy, reviewer: context.approvals_reviewer,
+    sandbox: context.sandbox_policy, filesystem: context.file_system_sandbox_policy,
+    runtimeWorkspaceRoots: meta.runtime_workspace_roots,
+  })))).digest("hex");
+}
+
+export function порогПереходаCodex(cwd, { projectTrusted = false } = {}) {
+  const cfg = найтиНастройки(cwd);
+  if (cfg.есть) return !cfg.ошибка && realpathSync.native(cfg.корень) === cwd ? { ceiling: порогПроекта(cfg.настройки), fraction: 0.9 } : { blocked: true };
+  if (projectTrusted && existsSync(join(cwd, ".codex/montazh/montazh.py"))) {
+    const config = обычныйJSON(join(cwd, "ПРОТОКОЛ_МОНТАЖА/nastroyki.json"));
+    return Number.isSafeInteger(config?.porog_tokenov) && config.porog_tokenov > 0 ? { ceiling: config.porog_tokenov, fraction: 0.88 } : { blocked: true };
+  }
+  return { ceiling: 900000, fraction: 0.9 };
+}
+
+export function прочестьОкноПереходаCodex(input, { home = process.env.CODEX_HOME || join(homedir(), ".codex"), threshold = { ceiling: 900000, fraction: 0.9 }, identityOnly = false } = {}) {
+  let rows;
+  try {
+    if (threshold.blocked || !Number.isSafeInteger(threshold.ceiling) || threshold.ceiling < 1 || ![0.88, 0.9].includes(threshold.fraction)) return null;
+    const id = input.session_id;
+    if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id) || !isAbsolute(input.cwd) || !isAbsolute(input.transcript_path ?? "")) return null;
+    const cwd = realpathSync.native(input.cwd), path = realpathSync.native(input.transcript_path), root = realpathSync.native(join(home, "sessions"));
+    const rel = relative(root, path), stat = lstatSync(path);
+    if (!rel || isAbsolute(rel) || rel === ".." || rel.startsWith(".." + sep) || !path.endsWith("-" + id + ".jsonl") ||
+        !stat.isFile() || stat.nlink !== 1 || stat.size < 1) return null;
+    rows = записи(path); const meta = rows.next().value;
+    if (meta.type !== "session_meta" || meta.payload?.id !== id || realpathSync.native(meta.payload.cwd) !== cwd) return null;
+    const m = meta.payload;
+    if ((m.source && typeof m.source !== "string") || m.parent_thread_id || m.forked_from_id || m.attached_to_thread_id) return null;
+    let epochAt = Math.max(stamp(m.timestamp ?? meta.timestamp), stamp(input.границаCodex)), thresholdAt = 0, lastUserAt = 0, lastWriteAt = 0, control = null;
+    let used = null, window = null, background = null, cancelled = false, limited = false, delivery = null, lastCommand = null;
+    let runtimeRoots = m.runtime_workspace_roots, providerID = m.model_provider;
+    let commandState = null;
+    let pendingUser = null;
+    for (const row of rows) {
+      const p = row.payload ?? {}, at = stamp(row.timestamp);
+      if (row.type === "compacted" || (row.type === "event_msg" && p.type === "context_compacted")) {
+        if (at >= epochAt) { epochAt = at; thresholdAt = 0; used = null; window = null; }
+      }
+      if (row.type === "turn_context") {
+        if (p.cwd && realpathSync.native(p.cwd) !== cwd) return null;
+        if (control?.model && p.model !== control.model) { thresholdAt = 0; used = null; window = null; }
+        control = p;
+      }
+      if (row.type === "event_msg" && p.type === "thread_settings_applied" && (!p.thread_id || p.thread_id === id)) {
+        const settings = p.thread_settings;
+        if (!settings || typeof settings !== "object") return null;
+        if (settings.cwd && realpathSync.native(settings.cwd) !== cwd) return null;
+        if ((settings.model && control?.model && settings.model !== control.model) ||
+            (settings.model_provider_id && settings.model_provider_id !== providerID)) { thresholdAt = 0; used = null; window = null; }
+        if (Object.hasOwn(settings, "runtime_workspace_roots")) runtimeRoots = settings.runtime_workspace_roots;
+        if (Object.hasOwn(settings, "model_provider_id")) providerID = settings.model_provider_id;
+        const fields = ["model", "approval_policy", "approvals_reviewer", "permission_profile", "active_permission_profile", "collaboration_mode"];
+        control = { ...control, ...Object.fromEntries(fields.filter(key => Object.hasOwn(settings, key)).map(key => [key, settings[key]])),
+          ...(Object.hasOwn(settings, "reasoning_effort") ? { effort: settings.reasoning_effort } : {}) };
+      }
+      if (row.type === "response_item" && p.type === "message" && p.role === "user") {
+        const text = (p.content ?? []).filter(c => typeof c?.text === "string").map(c => c.text).join("\n");
+        if (pendingUser) lastUserAt = Math.max(lastUserAt, pendingUser.at);
+        pendingUser = { at, text, id: p.id ?? row.metadata?.retained_source?.id?.message_id };
+      }
+      if (row.type === "event_msg" && p.type === "item_completed" && p.thread_id === id && p.item?.type === "HookPrompt" &&
+          pendingUser?.id && p.item.id === pendingUser.id && Array.isArray(p.item.fragments) && p.item.fragments.length) {
+        const fragments = p.item.fragments;
+        const parts = [...pendingUser.text.matchAll(/<hook_prompt hook_run_id="([^"]+)">([\s\S]*?)<\/hook_prompt>/g)];
+        const noExtraText = pendingUser.text.replace(/<hook_prompt hook_run_id="([^"]+)">([\s\S]*?)<\/hook_prompt>/g, "").trim() === "";
+        const wrapped = noExtraText && parts.length === fragments.length && fragments.every((f, index) =>
+          typeof f.hookRunId === "string" && f.hookRunId.startsWith("stop:") && f.hookRunId === parts[index][1] && f.text === parts[index][2]);
+        const plain = fragments.length === 1 && typeof fragments[0].hookRunId === "string" && fragments[0].hookRunId.startsWith("stop:") && fragments[0].text === pendingUser.text;
+        // Только host item ID + точные native fragments. Совпадение текста владельца с reason не даёт исключения.
+        if (wrapped || plain) pendingUser = null;
+      }
+      // Desktop доставляет поручение нового окна не как role:user, а собственным bridge-элементом.
+      // Обычный stdout/function output другого инструмента не считается словом владельца или связью окон.
+      if (row.type === "response_item" && p.type === "function_call_output" && p.namespace === "codex_app" &&
+          ["create_thread", "send_message_to_thread"].includes(p.name) && typeof p.output === "string") {
+        const match = /^<codex_delegation>\s*<source_thread_id>([a-f0-9-]{36})<\/source_thread_id>\s*<input>([\s\S]*)<\/input>\s*<\/codex_delegation>\s*$/i.exec(p.output);
+        if (match) {
+          lastUserAt = Math.max(lastUserAt, at);
+          if (p.name === "create_thread" && !delivery) {
+            delivery = { sourceID: match[1], text: match[2] };
+            if (identityOnly) return { id, cwd, delivery, createdAt: stamp(m.timestamp ?? meta.timestamp) };
+          }
+        }
+      }
+      if (row.type === "world_state" && typeof p.full === "boolean") {
+        if (p.full) commandState = new Map();
+        if (Object.hasOwn(p.state ?? {}, "command_sessions")) {
+          const section = p.state.command_sessions;
+          if (section === null || section?.sessions === null) commandState = new Map();
+          else if (section?.sessions && typeof section.sessions === "object" && !Array.isArray(section.sessions)) {
+            if (commandState !== null) for (const [key, delta] of Object.entries(section.sessions)) {
+              if (delta === null) commandState.delete(key);
+              else if (typeof delta === "object" && !Array.isArray(delta)) commandState.set(key, { ...commandState.get(key), ...delta });
+              else commandState.set(key, {});
+            }
+          } else if (section?.sessions !== undefined || !section || typeof section !== "object") commandState = null;
+        }
+        background = commandState === null || [...commandState.values()].some(s => !["Running", "Exited"].includes(s.status)) ? null :
+          [...commandState].filter(([, s]) => s.status === "Running").map(([key]) => key);
+      }
+      if (row.type === "event_msg" && ["turn_aborted", "turn_cancelled"].includes(p.type)) cancelled = true;
+      if (row.type === "event_msg" && p.type === "task_started") cancelled = false;
+      if (row.type === "event_msg" && p.type === "error" && /limit|quota|budget.*exhaust|credit.*exhaust/i.test(JSON.stringify(p.codex_error_info ?? p.code ?? p.error?.code ?? p.message ?? ""))) limited = true;
+      if (row.type === "event_msg" && p.type === "item_completed" && p.item?.type === "FileChange") lastWriteAt = Math.max(lastWriteAt, at);
+      if (row.type === "event_msg" && p.type === "item_completed" && p.item?.type === "CommandExecution")
+        lastCommand = { at, command: p.item.command, success: p.item.status === "completed" && p.item.exit_code === 0 };
+      if (row.type === "event_msg" && p.type === "token_count") {
+        if (p.rate_limits && [p.rate_limits.primary, p.rate_limits.secondary].some(x => typeof x?.used_percent === "number"))
+          limited = [p.rate_limits.primary, p.rate_limits.secondary].some(x => x?.used_percent >= 100);
+        used = p.info?.last_token_usage?.input_tokens; window = p.info?.model_context_window;
+        if (Number.isSafeInteger(used) && Number.isSafeInteger(window) && window > 0 && at >= epochAt &&
+            used >= Math.min(threshold.ceiling, Math.floor(window * threshold.fraction)) && !thresholdAt) thresholdAt = at;
+      }
+    }
+    if (identityOnly) return { id, cwd, delivery, createdAt: stamp(m.timestamp ?? meta.timestamp) };
+    if (pendingUser) lastUserAt = Math.max(lastUserAt, pendingUser.at);
+    const permissionsFingerprint = отпечатокПравCodex(control, id, { runtime_workspace_roots: runtimeRoots });
+    if (!epochAt || !control?.model || !control.effort || !permissionsFingerprint || !lastUserAt) return null;
+    if (typeof providerID !== "string" || !providerID) return null;
+    return {
+      id, client: "codex", cwd, epoch: String(epochAt), epochAt, thresholdAt, lastUserAt, lastWriteAt,
+      model: { id: control.model, providerID }, effort: control.effort, agent: m.agent_role ?? "codex", permissionsFingerprint,
+      createdAt: stamp(m.timestamp ?? meta.timestamp), parentID: null,
+      control, background, cancelled, limited, delivery, lastCommand, runtimeWorkspaceRoots: structuredClone(runtimeRoots), transcript: path,
+    };
+  } catch { return null; } finally { rows?.return(); }
+}
+
+/** Одна мерка используется перед созданием и перед допуском получателя. Неизвестная shell-работа после выхода — не свежая сдача. */
+export function свежестьПослеВыходаCodex(native, exitAt, { projectTrusted = false, lastWriteAt = 0 } = {}) {
+  const commandAfterExit = native.lastCommand?.at > exitAt &&
+    !(native.lastCommand.success && штатнаяКомандаВыходаCodex(native.lastCommand.command, native.cwd, native.id, projectTrusted));
+  return { lastWriteAt: Math.max(native.lastWriteAt, lastWriteAt, commandAfterExit ? native.lastCommand.at : 0), background: native.background };
+}
+
+/** Не создаёт паспорт и не считает базовый вход полным. Чужие проектные readers подключаются отдельно. */
+export function свидетельстваПолногоCodex(cwd, id) {
+  if (!existsSync(join(cwd, ".protokol/nastroyki.json"))) return null;
+  return свидетельстваPortable(cwd, id);
+}
+
+/** Только для корня, где личная обвязка независимо подтвердила enabled/trusted проектный хук.
+ * Используются собственные readers линий, а не новый экзамен/параллельный переносимый паспорт.
+ */
+export async function свидетельстваПроектногоCodex(cwd, id, native, { trusted = false, home = homedir(), run = spawnSync, successorID = null, expectedTransfer = null } = {}) {
+  if (!trusted || native?.cwd !== cwd || native.id !== id) return null;
+  let line;
+  try { line = readFileSync(join(cwd, ".claude/liniya"), "utf8").trim(); } catch { /* Монтаж имеет отдельный адаптер. */ }
+  if (["sonentis", "redaktum"].includes(line)) {
+    const examModule = await import(pathToFileURL(join(cwd, "scripts", line === "sonentis" ? "vhod-ekzamen-sonentis.mjs" : "vhod-ekzamen.mjs")).href);
+    const exam = examModule.состояниеЭкзамена(cwd, id), at = stamp(exam.когда);
+    let full = false;
+    if (exam.сдан && at >= native.epochAt) {
+      if (line === "sonentis") full = (await examModule.входПройден({ корень: cwd, сессия: id, cwd, запись: native.transcript, экзаменПосле: native.epochAt })).сдан === true;
+      else {
+        const skills = await import(pathToFileURL(join(cwd, "scripts/lib/skily-po-sobytiyu-redaktum.mjs")).href);
+        const result = skills.скилыНеОткрыты({ папка: cwd, сессия: id, имена: skills.скилыВхода(cwd) });
+        full = result.записиЕсть === true && Array.isArray(result.неЗваны) && result.неЗваны.length === 0;
+      }
+    }
+    const handed = обычныйJSON(join(home, ".claude", line === "sonentis" ? "otmetki-sonentis" : "otmetki", "vyhod-sdan-" + id + ".json"));
+    let receipt = null;
+    try { if (handed?.сессия === id && realpathSync.native(handed.корень) === cwd && stamp(handed.когда)) receipt = { id, cwd, at: stamp(handed.когда) }; } catch { /* не свой корень */ }
+    return { receipt, lastWriteAt: native.lastWriteAt,
+      entry: full ? { id, cwd, at, accepted: true, full: true } : null };
+  }
+  const adapter = join(cwd, ".codex/montazh/montazh.py"), directory = join(cwd, ".codex/montazh/state/sessions", id);
+  const meta = обычныйJSON(join(directory, "session.json")), key = обычныйJSON(join(directory, "sled/klyuch.json"));
+  if (!existsSync(adapter) || meta?.session_id !== id || !key?.klyuch || key.codex_epoch !== meta.epoch) return null;
+  // Штатный status пересчитывает missing_reads самим монтажным адаптером. Не обращается к Premiere и не сдаёт экзамен.
+  const python = join(home, "AppData/Local/Programs/Python/Python313/python.exe");
+  const probe = run(python, ["-X", "utf8", adapter, "--session", id, "status"], { cwd, encoding: "utf8", timeout: 8000, maxBuffer: 65536, windowsHide: true });
+  let status; try { if (!probe.error && probe.status === 0) status = JSON.parse(probe.stdout); } catch { /* неизвестный исход */ }
+  const at = Math.floor(lstatSync(join(directory, "sled/klyuch.json")).mtimeMs);
+  const full = status?.session === id && status.keyIssued === true && status.missingReadCount === 0 && at >= stamp(meta.epoch);
+  const handed = обычныйJSON(join(directory, "sled/metka_sdachi.json"));
+  const exitAt = stamp(handed?.kogda);
+  // end --sdayu precedes journal --sdat. Only the adapter's published closed
+  // snapshot certifies that both steps completed and binds their exact source.
+  const closed = status?.closedHandoff;
+  const pathKey = value => typeof value === "string" ? value.replaceAll("\\", "/").toLowerCase() : "";
+  const free = closed?.target === null && closed?.claimState === null;
+  const binding = successorID !== null || expectedTransfer !== null;
+  const receiverAllowed = !binding ? free : typeof successorID === "string" && successorID && successorID !== id &&
+    typeof expectedTransfer === "string" && /^[0-9a-f]{64}$/.test(expectedTransfer) && expectedTransfer === closed?.transfer &&
+    (free || (closed?.target === successorID && ["reserved", "committed"].includes(closed?.claimState)));
+  let published = false;
+  try {
+    published = receiverAllowed && full && closed?.schema === 1 && closed.id === id && closed.epoch === meta.epoch &&
+      typeof closed.transfer === "string" && /^[0-9a-f]{64}$/.test(closed.transfer) &&
+      pathKey(closed.cwd) === pathKey(cwd) && realpathSync.native(closed.cwd) === cwd && stamp(closed.at) === exitAt;
+  } catch { /* Missing, foreign or unverifiable publication is not a closed shift. */ }
+  return { receipt: published && handed?.klyuch === key.klyuch && exitAt >= stamp(meta.epoch) && exitAt <= Date.now() ? { id, cwd, at: exitAt, transfer: closed.transfer } : null,
+    entry: full ? { id, cwd, at, accepted: true, full: true } : null, lastWriteAt: native.lastWriteAt };
+}

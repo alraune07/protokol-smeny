@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# Команда плагина protokol-smeny (С-128): папка bin/ плагина стоит на PATH оболочки Bash агента.
+# В PowerShell её нет (claude-code #68896) — там звать: node "<папка плагина>/scripts/paket.mjs"
+exec node "$(dirname "$0")/../scripts/paket.mjs" "$@"

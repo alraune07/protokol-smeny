@@ -1,0 +1,13 @@
+{
+  "extraKnownMarketplaces": {
+    "protokol-smeny-public": {
+      "source": {
+        "source": "github",
+        "repo": "alraune07/protokol-smeny"
+      }
+    }
+  },
+  "enabledPlugins": {
+    "protokol-smeny@protokol-smeny-public": true
+  }
+}

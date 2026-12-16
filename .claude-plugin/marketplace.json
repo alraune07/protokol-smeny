@@ -1,0 +1,13 @@
+{
+  "name": "protokol-smeny-public",
+  "owner": {
+    "name": "alraune07"
+  },
+  "plugins": [
+    {
+      "name": "protokol-smeny",
+      "source": "./claude-marketplace/plugins/protokol-smeny",
+      "description": "Shared shift protocol"
+    }
+  ]
+}

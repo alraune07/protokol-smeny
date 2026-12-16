@@ -1,0 +1,10 @@
+{
+  "name": "protokol-smeny",
+  "version": "0.12.9-codex.1",
+  "description": "Протокол смены владельца. Вход, восстановление после сжатия и передача работы в Codex.",
+  "author": {
+    "name": "alraune07"
+  },
+  "skills": "./skills",
+  "hooks": "./hooks/hooks.json"
+}

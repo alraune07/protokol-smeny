@@ -1,0 +1,109 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "^(startup|resume|clear|fork)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${PLUGIN_ROOT}/hooks/hook-codex.mjs\"",
+            "commandWindows": "& node.exe (Join-Path $env:PLUGIN_ROOT 'hooks/hook-codex.mjs'); exit $LASTEXITCODE",
+            "timeout": 20,
+            "statusMessage": "Открываю смену проекта"
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${PLUGIN_ROOT}/hooks/hook-codex.mjs\"",
+            "commandWindows": "& node.exe (Join-Path $env:PLUGIN_ROOT 'hooks/hook-codex.mjs'); exit $LASTEXITCODE",
+            "timeout": 20,
+            "statusMessage": "Учитываю новое задание"
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${PLUGIN_ROOT}/hooks/hook-codex.mjs\"",
+            "commandWindows": "& node.exe (Join-Path $env:PLUGIN_ROOT 'hooks/hook-codex.mjs'); exit $LASTEXITCODE",
+            "timeout": 20,
+            "statusMessage": "Проверяю протокол проекта"
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${PLUGIN_ROOT}/hooks/hook-codex.mjs\"",
+            "commandWindows": "& node.exe (Join-Path $env:PLUGIN_ROOT 'hooks/hook-codex.mjs'); exit $LASTEXITCODE",
+            "timeout": 20,
+            "statusMessage": "Учитываю действие проекта"
+          }
+        ]
+      }
+    ],
+    "PreCompact": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${PLUGIN_ROOT}/hooks/hook-codex.mjs\"",
+            "commandWindows": "& node.exe (Join-Path $env:PLUGIN_ROOT 'hooks/hook-codex.mjs'); exit $LASTEXITCODE",
+            "timeout": 20,
+            "statusMessage": "Отмечаю точку перед сжатием"
+          }
+        ]
+      }
+    ],
+    "PostCompact": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${PLUGIN_ROOT}/hooks/hook-codex.mjs\"",
+            "commandWindows": "& node.exe (Join-Path $env:PLUGIN_ROOT 'hooks/hook-codex.mjs'); exit $LASTEXITCODE",
+            "timeout": 20,
+            "statusMessage": "Восстанавливаю точку после сжатия"
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${PLUGIN_ROOT}/hooks/hook-codex.mjs\"",
+            "commandWindows": "& node.exe (Join-Path $env:PLUGIN_ROOT 'hooks/hook-codex.mjs'); exit $LASTEXITCODE",
+            "timeout": 20,
+            "statusMessage": "Сверяю итог хода"
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${PLUGIN_ROOT}/hooks/hook-codex.mjs\"",
+            "commandWindows": "& node.exe (Join-Path $env:PLUGIN_ROOT 'hooks/hook-codex.mjs'); exit $LASTEXITCODE",
+            "timeout": 3,
+            "statusMessage": "Закрываю журнал чата"
+          }
+        ]
+      }
+    ]
+  }
+}

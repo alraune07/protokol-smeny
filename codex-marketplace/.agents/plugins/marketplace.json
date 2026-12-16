@@ -1,0 +1,20 @@
+{
+  "name": "protokol-codex-local",
+  "interface": {
+    "displayName": "Личный протокол Codex"
+  },
+  "plugins": [
+    {
+      "name": "protokol-smeny",
+      "source": {
+        "source": "local",
+        "path": "./plugins/protokol-smeny"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Productivity"
+    }
+  ]
+}

@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# Команда плагина protokol-smeny (С-128, очередь «в»): выход из смены с замером шагов.
+# В PowerShell её нет (claude-code #68896) — там звать: node "<папка плагина>/scripts/vyhod.mjs"
+exec node "$(dirname "$0")/../scripts/vyhod.mjs" "$@"

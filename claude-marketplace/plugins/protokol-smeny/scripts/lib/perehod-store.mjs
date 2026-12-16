@@ -1,0 +1,53 @@
+/** Долговечное резервирование: падение процесса не превращается в право создать ещё одно окно. */
+import { closeSync, existsSync, fsyncSync, lstatSync, openSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { папкаСостояния, записатьСостояние } from "./sostoyanie.mjs";
+
+export function хранилищеПереходов(root) {
+  const physical = realpathSync.native(root), directory = папкаСостояния(physical);
+  const file = key => {
+    if (!/^[a-f0-9]{64}$/.test(key)) throw new Error("Invalid transfer key");
+    if (realpathSync.native(папкаСостояния(physical)) !== directory) throw new Error("State directory redirected");
+    const path = join(directory, "perehod-" + key + ".json");
+    if (existsSync(path)) {
+      const stat = lstatSync(path);
+      if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 || stat.size > 16384) throw new Error("Unsafe transfer record");
+    }
+    return path;
+  };
+  return {
+    async read(key) {
+      const path = file(key);
+      try { return JSON.parse(readFileSync(path, "utf8")); }
+      catch (error) { if (error.code === "ENOENT") return undefined; if (error instanceof SyntaxError) return { phase: "unknown" }; throw error; }
+    },
+    async reserve(key, value) {
+      const path = file(key); let fd;
+      try { fd = openSync(path, "wx"); }
+      catch (error) { if (error.code === "EEXIST") return false; throw error; }
+      try { writeFileSync(fd, JSON.stringify(value) + "\n", "utf8"); fsyncSync(fd); }
+      finally { closeSync(fd); }
+      return true;
+    },
+    async write(key, value, { expectedPhase, expectedCallID } = {}) {
+      const lock = file(key) + ".lock"; let fd;
+      // Критическая секция целиком синхронна. Между процессами — wx, после аварии
+      // занятый lock не даёт разрешения перезаписать состояние или создать окно заново.
+      for (let attempt = 0; attempt < 100; attempt++) {
+        try { fd = openSync(lock, "wx"); break; }
+        catch (error) { if (error.code !== "EEXIST") throw error; await new Promise(ok => setTimeout(ok, 10)); }
+      }
+      if (fd === undefined) throw new Error("Transfer update busy");
+      try {
+        const path = file(key); let previous;
+        try { previous = JSON.parse(readFileSync(path, "utf8")); }
+        catch (error) { if (error.code !== "ENOENT") throw error; }
+        if (previous?.phase === "entered") return previous;
+        if ((expectedPhase !== undefined && previous?.phase !== expectedPhase) ||
+            (expectedCallID !== undefined && previous?.callID !== expectedCallID)) return previous;
+        записатьСостояние(path, JSON.stringify(value) + "\n");
+        return value;
+      } finally { closeSync(fd); rmSync(lock, { force: true }); }
+    },
+  };
+}
