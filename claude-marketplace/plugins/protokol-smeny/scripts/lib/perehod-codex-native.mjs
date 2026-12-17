@@ -7,6 +7,7 @@ import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { обычныйJSON, свидетельстваPortable } from "./perehod-portable.mjs";
 import { найтиНастройки } from "./nastroyki.mjs";
+import { доводыПодготовкиGit } from "../git-podgotovka-codex.mjs";
 import { порогПроекта } from "./porog.mjs";
 
 const canonical = value => Array.isArray(value) ? value.map(canonical) : value && typeof value === "object" ?
@@ -87,19 +88,70 @@ function* записи(file) {
     if (prefix.length) throw new Error("Native log has an incomplete last record");
   } finally { closeSync(fd); }
 }
+/** Только известная синхронная подготовка перед последней штатной сдачей.
+ * Произвольный shell-код, запуск worker, подстановки и хвост после сдачи не принимаются.
+ */
+function подготовкаПередСдачейCodex(command, cwd, id, projectTrusted) {
+  if (/[\r\n;&|<>`$(){}#]/.test(command)) return false;
+  const tokens = command.match(/"[^"\r\n]*"|'[^'\r\n]*'|[^\s"']+/g) ?? [];
+  if (command.replace(/"[^"\r\n]*"|'[^'\r\n]*'|[^\s"']+/g, "").trim()) return false;
+  const args = tokens.map(t => /^["']/.test(t) ? t.slice(1, -1) : t);
+  const binary = args.shift();
+  // A raw git exit cannot prove hook errors or background descendants. Only
+  // the package's own tree-waiting, Trace2-verifying instrument is accepted.
+  if (/^node(?:\.exe)?$/i.test(binary ?? "")) {
+    try {
+      const script = realpathSync.native(resolve(cwd, args.shift() ?? ""));
+      if (script === realpathSync.native(fileURLToPath(new URL("../git-podgotovka-codex.mjs", import.meta.url)))) return доводыПодготовкиGit(args);
+      const allowed = [fileURLToPath(new URL("../proverki.mjs", import.meta.url)),
+        ...(projectTrusted ? [join(cwd, "scripts/storozha.mjs"), join(cwd, "scripts/storozha-sonentis.mjs")] : [])]
+        .flatMap(p => { try { return [realpathSync.native(p)]; } catch { return []; } });
+      return args.length === 0 && allowed.includes(script);
+    } catch { return false; }
+  }
+  if (projectTrusted && /^npm(?:\.cmd|\.exe)?$/i.test(binary ?? "") && args.length === 2 && args[0] === "run" && args[1] === "storozha") {
+    const scripts = обычныйJSON(join(cwd, "package.json"), 1024 * 1024)?.scripts;
+    return typeof scripts?.storozha === "string" && !scripts.prestorozha && !scripts.poststorozha &&
+      подготовкаПередСдачейCodex(scripts.storozha, cwd, id, true);
+  }
+  if (projectTrusted && /^python(?:3(?:\.13)?)?(?:\.exe)?$/i.test(binary ?? "")) {
+    if (args[0] === "-X" && args[1] === "utf8") args.splice(0, 2);
+    try {
+      return realpathSync.native(resolve(cwd, args.shift() ?? "")) === realpathSync.native(join(cwd, ".codex/montazh/montazh.py")) &&
+        JSON.stringify(args) === JSON.stringify(["--session", id, "end", "--sdayu"]);
+    } catch { return false; }
+  }
+  return false;
+}
 /** Не приравниваем произвольную оболочку со словом vyhod к штатному выходу. */
 export function штатнаяКомандаВыходаCodex(command, cwd, id, projectTrusted = false) {
   try {
-    let text = command;
+    let text = command, powerShell = false;
     if (Array.isArray(command)) {
       const shell = basename(String(command[0]).replaceAll("\\", "/")).toLowerCase();
       if (/^(?:pwsh|powershell|bash|sh|cmd)(?:\.exe)?$/.test(shell)) {
         const index = command.findIndex(a => ["-command", "-c", "-lc", "/c"].includes(String(a).toLowerCase()));
         if (index < 0 || index !== command.length - 2) return false;
+        powerShell = /^(?:pwsh|powershell)(?:\.exe)?$/.test(shell) && command.slice(1, index).every(arg =>
+          ["-noprofile", "-nologo", "-noninteractive"].includes(String(arg).toLowerCase()));
         text = command[index + 1];
       } else text = command.map(x => JSON.stringify(String(x))).join(" ");
     }
     if (typeof text !== "string" || text.length > 8192) return false;
+    if (/[\r\n]/.test(text)) {
+      // Bash/sh escapes and cmd continuations have different parsing rules.
+      // Accept only the observed native PowerShell sequence, never a guessed shell.
+      if (!powerShell) return false;
+      const lines = text.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+      if (!lines.length || !штатнаяКомандаВыходаCodex(lines.at(-1), cwd, id, projectTrusted)) return false;
+      const preparation = lines.slice(0, -1);
+      if (preparation.length % 2 !== 0) return false;
+      for (let index = 0; index < preparation.length; index += 2) {
+        if (!подготовкаПередСдачейCodex(preparation[index], cwd, id, projectTrusted) ||
+            preparation[index + 1].replace(/\s+/g, " ").toLowerCase() !== "if (-not $?) { exit 1 }; if ($lastexitcode -ne 0) { exit $lastexitcode }") return false;
+      }
+      return true;
+    }
     const tokens = text.match(/"[^"\r\n]*"|'[^'\r\n]*'|[^\s"']+/g) ?? [];
     if (text.replace(/"[^"\r\n]*"|'[^'\r\n]*'|[^\s"']+/g, "").trim()) return false;
     const args = tokens.map(t => /^["']/.test(t) ? t.slice(1, -1) : t);
@@ -135,6 +187,17 @@ export function штатнаяКомандаВыходаCodex(command, cwd, id, 
   } catch { /* неизвестный исход не подтверждает штатный выход */ }
   return false;
 }
+/** A held compound exit gets model-visible feedback, never a create permission. */
+export function неподтверждённаяПодготовкаCodex(command, cwd, id, projectTrusted = false) {
+  if (!Array.isArray(command)) return false;
+  const index = command.findIndex(a => ["-command", "-c", "-lc", "/c"].includes(String(a).toLowerCase()));
+  const text = command[index + 1];
+  if (index < 0 || typeof text !== "string" || !/[\r\n]/.test(text)) return false;
+  const lines = text.split(/\r?\n/).map(x => x.trim()).filter(Boolean);
+  return lines.length > 1 && штатнаяКомандаВыходаCodex(lines.at(-1), cwd, id, projectTrusted) &&
+    !штатнаяКомандаВыходаCodex(command, cwd, id, projectTrusted);
+}
+
 export function отпечатокПравCodex(context, id, meta = {}) {
   if (!context?.permission_profile || !context.active_permission_profile?.id || !context.approval_policy || !context.approvals_reviewer || !Array.isArray(meta.runtime_workspace_roots)) return null;
   const normalize = value => {

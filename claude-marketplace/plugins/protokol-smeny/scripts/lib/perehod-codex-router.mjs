@@ -7,7 +7,7 @@ import { политикаПерехода } from "./perehod-policy.mjs";
 import { хранилищеПереходов } from "./perehod-store.mjs";
 import { оценитьПереход, принятьВход } from "./perehod-smeny.mjs";
 import { запроситьDesktop, связатьПроектDesktop, разрешитьСозданиеDesktop, завершитьСозданиеDesktop, аргументыНовогоCodex, поручениеНовогоCodex } from "./perehod-codex-desktop.mjs";
-import { прочестьОкноПереходаCodex, свидетельстваПолногоCodex, свидетельстваПроектногоCodex, свежестьПослеВыходаCodex, порогПереходаCodex } from "./perehod-codex-native.mjs";
+import { прочестьОкноПереходаCodex, свидетельстваПолногоCodex, свидетельстваПроектногоCodex, свежестьПослеВыходаCodex, порогПереходаCodex, неподтверждённаяПодготовкаCodex } from "./perehod-codex-native.mjs";
 
 const context = (event, text) => ({ hookSpecificOutput: { hookEventName: event, additionalContext: text } });
 const deny = text => ({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: text } });
@@ -139,6 +139,9 @@ export async function переходDesktopCodex(input, { prepare = value => val
     const bound = await связатьПроектDesktop(record, input.tool_response, store, p => realpathSync.native(p));
     return context(event, bound.projectID ? "Вызови ровно один штатный create_thread с этими точными аргументами:\n" + JSON.stringify(аргументыНовогоCodex(bound, bound.projectID)) : "Переход удержан: " + bound.reason + ". Вариант projectless и другую папку не использовать.");
   }
+  if (!valid && event === "PostToolUse" && proof?.receipt && native.thresholdAt && native.lastCommand?.at > proof.receipt.at &&
+      неподтверждённаяПодготовкаCodex(native.lastCommand.command, cwd, native.id, projectTrusted))
+    return context(event, "Штатная квитанция найдена, но общий код составной команды не подтверждает обязательную подготовку. Не открывай новое окно. Проверь исход каждого шага и фон родными приборами линии. Для подтверждённой составной PowerShell-формы нужен собственный git-podgotovka-codex.mjs для Git и немедленный if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE } после каждого обязательного шага. Прежнее зелёное свидетельство не заменяет успех текущей подготовки.");
   if (!valid || input.stop_hook_active === true || (record && !["requested"].includes(record.phase))) return null;
   if (event === "PostToolUse" && !record) {
     const result = await запроситьDesktop(current, store);
