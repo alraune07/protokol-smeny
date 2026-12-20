@@ -5,13 +5,16 @@
  *
  * Сперва поиск, потом ответ владельцу: ответ на его вопрос о теме часто уже записан в книге решений, плане, передаче, долгах,
  * журнале или канонах проекта. Вывод печатается ЦЕЛИКОМ и не режется `head`/`tail`: решение владельца стоит в начале, но совпадения
- * слабых слоёв ниже; обрезка прячет их (урок линий em-platform).
+ * слабых слоёв ниже; обрезка прячет их (урок линий protokol-smeny-public).
  */
 import { одноСтрока } from "./lib/chistka.mjs";
 import { найтиНастройки } from "./lib/nastroyki.mjs";
 import { искать } from "./lib/znaem.mjs";
 import { включитьЧистыйВывод } from "./lib/chistka.mjs";
+import { historyHint } from "./lib/history-hints.mjs";
 включитьЧистыйВывод();
+const прежнее=historyHint(process.env.CLAUDE_PROJECT_DIR||process.cwd(),process.argv.slice(2).join(" "));
+if(прежнее)console.log(прежнее);
 
 const н = найтиНастройки(process.env.CLAUDE_PROJECT_DIR || process.cwd());
 if (!н.есть) {

@@ -1,4 +1,5 @@
 /** Долговечное резервирование: падение процесса не превращается в право создать ещё одно окно. */
+import { createHash } from "node:crypto";
 import { closeSync, existsSync, fsyncSync, lstatSync, openSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { папкаСостояния, записатьСостояние } from "./sostoyanie.mjs";
@@ -16,6 +17,12 @@ export function хранилищеПереходов(root) {
     return path;
   };
   return {
+    async reserveSource(client, sourceID, key) {
+      // The per-epoch key changes on resume. This independent lock never
+      // changes with epoch and is obtained only at the side-effect boundary.
+      const id = createHash("sha256").update(JSON.stringify(["source",client,physical,sourceID])).digest("hex");
+      return this.reserve(id, {phase:"source-reserved", sourceID, key});
+    },
     async read(key) {
       const path = file(key);
       try { return JSON.parse(readFileSync(path, "utf8")); }
@@ -29,7 +36,7 @@ export function хранилищеПереходов(root) {
       finally { closeSync(fd); }
       return true;
     },
-    async write(key, value, { expectedPhase, expectedCallID } = {}) {
+    async write(key, value, { expectedPhase, expectedCallID, expectedExitAt } = {}) {
       const lock = file(key) + ".lock"; let fd;
       // Критическая секция целиком синхронна. Между процессами — wx, после аварии
       // занятый lock не даёт разрешения перезаписать состояние или создать окно заново.
@@ -43,7 +50,8 @@ export function хранилищеПереходов(root) {
         try { previous = JSON.parse(readFileSync(path, "utf8")); }
         catch (error) { if (error.code !== "ENOENT") throw error; }
         if (previous?.phase === "entered") return previous;
-        if ((expectedPhase !== undefined && previous?.phase !== expectedPhase) ||
+        if ((expectedExitAt !== undefined && previous?.exitAt !== expectedExitAt) ||
+            (expectedPhase !== undefined && previous?.phase !== expectedPhase) ||
             (expectedCallID !== undefined && previous?.callID !== expectedCallID)) return previous;
         записатьСостояние(path, JSON.stringify(value) + "\n");
         return value;

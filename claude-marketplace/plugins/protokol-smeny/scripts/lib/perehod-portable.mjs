@@ -58,7 +58,9 @@ export function свидетельстваPortable(root, id) {
   try {
     const physical = realpathSync.native(root), dir = state(physical), cfg = найтиНастройки(physical);
     if (!cfg.есть || cfg.ошибка || realpathSync.native(cfg.корень) !== physical) return null;
-    const writes = прочестьУчёт(physical, id).filter(r => r.вид === "правка").map(r => r.когда).filter(Number.isSafeInteger);
+    const edits = прочестьУчёт(physical,id).filter(r=>r.вид==="правка" && Number.isSafeInteger(r.когда));
+    const lastWriteAt = Math.max(0,...edits.map(r=>r.когда));
+    const latest = edits.filter(r=>r.когда===lastWriteAt);
     const handed = обычныйJSON(join(dir, "smena-sdana-" + id + ".json"));
     const exam = обычныйJSON(join(dir, "sdano-" + id + ".json"));
     const acceptedAt = Date.parse(exam?.когда ?? "");
@@ -68,7 +70,8 @@ export function свидетельстваPortable(root, id) {
     return {
       receipt: handed && Number.isSafeInteger(handed.когда) ? { id, cwd: physical, at: handed.когда } : null,
       entry: full && Number.isFinite(acceptedAt) && acceptedAt <= Date.now() ? { id, cwd: physical, at: acceptedAt, accepted: true, full: true } : null,
-      lastWriteAt: Math.max(0, ...writes),
+      lastWriteAt,
+      lastWritePath: latest.length===1 ? latest[0].файл : null,
     };
   } catch { return null; }
 }

@@ -43,11 +43,12 @@ function scopedReceipt(file, id, cwd, epochAt, now) {
 /** Only trusted native context parts, never an assistant's textual claim of a successful command. */
 export function работаOpenCode(messages, id) {
   if (!Array.isArray(messages)) return null;
-  const commands = []; let lastWriteAt = 0;
+  const commands = []; let lastWriteAt = 0, lastWritePath = null;
   for (const m of messages) {
     if (m.sessionID && m.sessionID !== id) return null;
     if (["model-switched", "agent-switched", "location-switched", "shell"].includes(m.type)) {
-      const at = stamp(m.time?.completed ?? m.time?.created); if (!at) return null; lastWriteAt = Math.max(lastWriteAt, at);
+      const at = stamp(m.time?.completed ?? m.time?.created); if (!at) return null;
+      if(at>=lastWriteAt){lastWriteAt=at;lastWritePath=null;}
     }
     if (m.type !== "assistant") continue;
     for (const part of m.content ?? []) {
@@ -56,10 +57,14 @@ export function работаOpenCode(messages, id) {
       if (!["completed", "error"].includes(s?.status) || !at || !start || start > at) return null;
       if (part.name === "shell") {
         commands.push({ command: s.input?.command, at, start, success: s.status === "completed" && s.metadata?.status === "completed" && s.metadata?.exit === 0 });
-      } else if (!["read", "glob", "grep", "webfetch", "websearch", "skill", "question"].includes(part.name)) lastWriteAt = Math.max(lastWriteAt, at);
+      } else if (!["read", "glob", "grep", "webfetch", "websearch", "skill", "question"].includes(part.name) && at>=lastWriteAt) {
+        const path=s.input?.path ?? s.input?.filePath ?? s.input?.file_path;
+        lastWritePath = ["write","edit"].includes(part.name) && s.status==="completed" && typeof path==="string" ? path : null;
+        lastWriteAt=at;
+      }
     }
   }
-  return { commands, lastWriteAt };
+  return { commands, lastWriteAt, lastWritePath };
 }
 /** Canonical stock exit forms. Unknown shell syntax after exit is activity, never permission. */
 export function командаСдачиOpenCode(command, profile, cwd, id) {

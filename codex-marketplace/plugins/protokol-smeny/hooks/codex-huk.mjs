@@ -20,6 +20,11 @@ export function входыПрибора(событие, { windows = process.pla
     вход.transcript_path = запись?.путь ?? "";
     if (запись && (вход.hook_event_name === "Stop" || (вход.памятьCodex && вход.памятьCodex.занято >= вход.памятьCodex.порог))) вход.границаCodex = границаПорогаCodex(вход, запись.путь);
     if (запись && вход.hook_event_name === "Stop") вход.словоВладельцаCodex = последняяГраницаCodex(запись.путь, вход.session_id, true);
+    if (вход.hook_event_name === "Stop" && запись && вход.памятьCodex?.занято >= вход.памятьCodex?.порог) {
+      // Проектный Stop идёт независимо от личного. Убираем лишь повтор совета
+      // о пороге после подтверждённого создания, не выдавая метку полной сдачи.
+      вход.передачаКонтекста = естьПреемник(вход);
+    }
   }
   if (вход.tool_name === "Bash") {
     const оболочка = basename(String(вход.tool_input?.shell ?? "").replaceAll("\\", "/"));
@@ -31,6 +36,21 @@ export function входыПрибора(событие, { windows = process.pla
     .map(м => resolve(вход.cwd, м[1])))];
   if (!пути.length) throw new Error("Codex не передал ни одной цели apply_patch");
   return пути.map(file_path => ({ ...вход, tool_name: "Edit", tool_input: { ...вход.tool_input, file_path } }));
+}
+
+function естьПреемник(input) {
+  try {
+    const cwd = realpathSync.native(input.cwd), dir = join(cwd, ".protokol/sostoyanie");
+    if (relative(dir,realpathSync.native(dir))) return false;
+    return readdirSync(dir).filter(n => /^perehod-[0-9a-f]{64}\.json$/.test(n)).some(n => {
+      const path=join(dir,n), stat=lstatSync(path);
+      if (!stat.isFile() || stat.nlink!==1 || stat.size>16384) return false;
+      const r=JSON.parse(readFileSync(path,"utf8"));
+      return r.mode==="context" && r.client==="codex" && r.cwd===cwd && r.sourceID===input.session_id &&
+        r.key===n.slice(8,-5) && r.exitAt>=Date.parse(input.словоВладельцаCodex) &&
+        r.successorID && r.successorID!==r.sourceID && ["created","entered"].includes(r.phase);
+    });
+  } catch { return false; }
 }
 
 export function запретПрибора(ответ) {
@@ -348,7 +368,10 @@ function запустить() {
     throw new Error("Неполный ввод хуков Codex");
   }
   const передИнструментом = событие.hook_event_name === "PreToolUse";
-  const дедлайн = performance.now() + (передИнструментом ? 12_000 : 15_000);
+  const сверкаСонентиса = событие.hook_event_name === "Stop" && команда.includes("scripts/sverka-slov-sonentis.mjs");
+  // Внешний хук Сонентиса ждёт 30 с. Оставляем 3 с на запуск адаптера и возврат ответа.
+  const срок = сверкаСонентиса ? 27_000 : передИнструментом ? 12_000 : 15_000;
+  const дедлайн = performance.now() + срок;
   let последнийВывод = "";
   const входы = входыПрибора(событие);
   for (const вход of входы) {

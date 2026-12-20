@@ -1,6 +1,7 @@
 /** Реактивный переход родного профиля OpenCode: только после durable execution.succeeded. */
+import { lineage } from "./continuity.mjs";
 import { join } from "node:path";
-import { realpathSync } from "node:fs";
+import { realpathSync, readdirSync } from "node:fs";
 import { профильOpenCode, роднойСтартOpenCode, свидетельстваOpenCode, работаOpenCode, свежестьСдачиOpenCode, пишетВСостояниеПерехода } from "./perehod-opencode-profiles.mjs";
 import { папкаСостояния, записатьСостояние } from "./sostoyanie.mjs";
 import { обычныйJSON } from "./perehod-portable.mjs";
@@ -8,6 +9,7 @@ import { политикаПерехода } from "./perehod-policy.mjs";
 import { хранилищеПереходов } from "./perehod-store.mjs";
 import { выполнитьПереход, принятьВход, ключПерехода } from "./perehod-smeny.mjs";
 import { окноOpenCode, транспортOpenCode } from "./perehod-opencode.mjs";
+import { инструкцияКонтекста, передачаКонтекста, сообщениеКонтекста, прочестьКонтекст } from "./perehod-konteksta.mjs";
 
 const valid = id => typeof id === "string" && /^ses_[A-Za-z0-9]{1,75}$/.test(id);
 export function роутерПереходаOpenCode(ctx, directory, { projectTrusted = false, proofs = свидетельстваOpenCode, policyFor = политикаПерехода, nativeStartFor = роднойСтартOpenCode } = {}) {
@@ -32,16 +34,61 @@ export function роутерПереходаOpenCode(ctx, directory, { projectTr
     if (!record || record.successorID !== id || record.sourceID !== tag.sourceID || !["created", "prompted"].includes(record.phase)) return null;
     const epoch = load(id);
     const proof = (await proofFor(id))?.entry;
-    if(record.knowledgeTransfer){
+    if(record.mode==="context"){
+      if(!прочестьКонтекст(cwd,record))return null;
+    }else if(record.knowledgeTransfer){
       const sourceEpoch=load(record.sourceID);
       const source=await proofFor(record.sourceID,{successorID:id,expectedTransfer:record.knowledgeTransfer});
       if(source?.receipt?.transfer!==record.knowledgeTransfer)return null;
     }
     const accepted = принятьВход(record, окноOpenCode(info, record.agent), proof, id);
-    if (accepted.action === "done") await store.write(tag.key, { ...record, ...accepted });
+    if (accepted.action === "done") {
+      await store.write(tag.key, { ...record, ...accepted, enteredAt:proof.at });
+      if(record.mode==="context")return { ...accepted, notice:сообщениеКонтекста(cwd,record) };
+    }
     return accepted;
   }
+  async function receiver(id,epoch,info) {
+    if (!info?.metadata?.protocolTransfer && !lineage(cwd,id)) return false;
+    const tag=info?.metadata?.protocolTransfer;
+    if(!tag || !/^[a-f0-9]{64}$/.test(tag.key))return true;
+    const r=await хранилищеПереходов(cwd).read(tag.key);
+    if(!r || r.phase!=="entered" || r.successorID!==id || !r.enteredAt ||
+       !(epoch.lowAt>r.enteredAt && epoch.thresholdAt>epoch.lowAt))return true;
+    const messages=await ctx.session.context({sessionID:id});
+    return !messages.some(m=>m.type==="user" && m.time?.created>r.enteredAt &&
+      m.time.created<epoch.thresholdAt && m.content?.some(part=>part.type==="text" && !part.synthetic &&
+      typeof part.text==="string" && part.text.trim() && !/^(?:This is an app-generated request|Stop hook feedback:|<hook_prompt)/.test(part.text.trim())));
+  }
   return {
+    async technicalStop(id, background) {
+      const epoch = valid(id) && load(id);
+      if (epoch?.thresholdAt && await this.retired(id))return false;
+      if (!policy() || !epoch?.thresholdAt || epoch.cwd !== cwd || epoch.id !== id ||
+          !Array.isArray(background) || background.length) return false;
+      const info = await ctx.session.get({ sessionID:id });
+      if(await receiver(id,epoch,info))return false;
+      const messages = await ctx.session.context({ sessionID:id });
+      const work = работаOpenCode(messages,id), proof = await proofFor(id);
+      const assistant = [...messages].reverse().find(m=>m.type==="assistant");
+      if (!work || !assistant || assistant.error || info.parentID || (info.agent ?? assistant.agent)!=="build") return false;
+      const source = { ...окноOpenCode(info,"build"), ...epoch, client:"opencode", background,
+        lastUserAt:[...messages].reverse().find(m=>m.type==="user")?.time?.created,
+        lastWriteAt:work.lastWriteAt, lastWritePath:work.lastWritePath, lastCommand:work.commands.at(-1) };
+      const receipt=передачаКонтекста(source,proof,{seal:true});
+      if(!receipt)return false;
+      save(id,{...epoch,context:{exitAt:receipt.at,knowledgeTransfer:receipt.transfer}});
+      return true;
+    },
+    async retired(id) {
+      if(!valid(id) || !policy())return false;
+      const dir=папкаСостояния(cwd);
+      return readdirSync(dir).filter(n=>/^perehod-[0-9a-f]{64}\.json$/.test(n)).some(n=>{
+        const plan=обычныйJSON(join(dir,n),16384);
+        return plan?.mode==="context" && plan.client==="opencode" && plan.cwd===cwd && plan.sourceID===id &&
+          n==="perehod-"+plan.key+".json" && ["creating","created","prompted","entered","failed"].includes(plan.phase) && !plan.notCreated;
+      });
+    },
     protect(input){return профильOpenCode(cwd,{projectTrusted})&&пишетВСостояниеПерехода(input,cwd)?"Папку состояния автосмены пишут только её штатные приборы; квитанции и резервирование не являются заметками агента.":null;},
     async beginStart(id, reason) {
       if (!policy() || !valid(id)) return null;
@@ -64,12 +111,24 @@ export function роутерПереходаOpenCode(ctx, directory, { projectTr
     },
     async afterTool(id, usage) {
       if (!policy() || !valid(id)) return;
-      await entry(id);
+      if (await this.retired(id))return;
+      const result = await entry(id);
+      if(result?.notice)return result.notice;
       const epoch = load(id);
       if (!epoch || epoch.id !== id || epoch.cwd !== cwd) return;
-      if(epoch.idleCheck){delete epoch.idleCheck;save(id,epoch);}
-      if (epoch.thresholdAt || !Number.isSafeInteger(usage?.used) || !Number.isSafeInteger(usage?.threshold) || usage.threshold <= 0 || usage.used < usage.threshold) return;
-      save(id, { ...epoch, thresholdAt: Date.now() });
+      if(epoch.idleCheck || epoch.context){delete epoch.idleCheck;delete epoch.context;save(id,epoch);}
+      if (!epoch.thresholdAt && usage?.used>0 && usage.used<usage.threshold*0.75) {
+        epoch.lowAt=Date.now();save(id,epoch);
+      }
+      if (!epoch.thresholdAt) {
+        if (!Number.isSafeInteger(usage?.used) || !Number.isSafeInteger(usage?.threshold) || usage.threshold <= 0 || usage.used < usage.threshold) return;
+        epoch.thresholdAt=Date.now();
+        save(id, epoch);
+      }
+      if(await receiver(id,epoch,await ctx.session.get({sessionID:id})))return;
+      const proof = await proofFor(id);
+      if (!proof?.receipt || proof.receipt.at < epoch.thresholdAt)
+        return инструкцияКонтекста({...epoch,client:"opencode"},proof?.entry);
     },
     async idle(id, background, accepted, repeat) {
       if (!policy() || !valid(id)) return;
@@ -96,12 +155,21 @@ export function роутерПереходаOpenCode(ctx, directory, { projectTr
         // A claimed M receipt is scoped to the sole persisted successor. Never use it to create another window.
         const transferKey=ключПерехода({...native,client:"opencode",epoch:epoch.epoch,thresholdAt:epoch.thresholdAt});
         const previous=await хранилищеПереходов(cwd).read(transferKey);
+        if(!previous && (await retiredSource(id) || await receiver(id,epoch,info)))return null;
         let scoped={};
         if (previous?.knowledgeTransfer && ["created","prompted","entered"].includes(previous.phase)) {
           if (previous.key!==transferKey || previous.sourceID!==id || previous.cwd!==cwd || !valid(previous.successorID) || previous.successorID===id) return null;
           scoped={successorID:previous.successorID,expectedTransfer:previous.knowledgeTransfer};
         }
         let proof = await proofFor(id,scoped);
+        if (previous?.mode==="context" || !proof?.receipt || proof.receipt.at < epoch.thresholdAt) {
+          const work=работаOpenCode(messages,id);
+          if(!work)return null;
+          const receipt=передачаКонтекста({...native,...epoch,client:"opencode",background:[],
+            lastUserAt:user?.time?.created,lastWriteAt:work.lastWriteAt,lastCommand:work.commands.at(-1)},proof,{plan:epoch.context});
+          if(receipt)proof={...proof,receipt,lastWriteAt:Math.max(work.lastWriteAt,proof.lastWriteAt??0)};
+          else if(previous?.mode==="context")return null;
+        }
         if (!proof?.receipt && previous?.phase === "created" && scoped.successorID) {
           // Before the first prompt B cannot have claimed its source yet. A created record still forbids another create.
           const unclaimed=await proofFor(id);
@@ -109,7 +177,7 @@ export function роутерПереходаOpenCode(ctx, directory, { projectTr
         }
         if (!proof?.entry || proof.entry.id !== id || proof.entry.cwd !== cwd || proof.entry.full !== true || proof.entry.accepted !== true || !proof.receipt || !Number.isSafeInteger(proof.entry.at) || proof.entry.at < epoch.epochAt || proof.entry.at > proof.receipt.at) return null;
         let lastWriteAt=proof.lastWriteAt;
-        if(proof.profile!=="portable"){
+        if(proof.profile!=="portable" && proof.receipt.mode!=="context"){
           const fresh=свежестьСдачиOpenCode(работаOpenCode(messages,id),proof.receipt,proof.profile,cwd,id);
           if(fresh===null)return null;lastWriteAt=Math.max(lastWriteAt,fresh);
         }
@@ -117,13 +185,17 @@ export function роутерПереходаOpenCode(ctx, directory, { projectTr
           session: { ...native, client: "opencode", epoch: epoch.epoch, epochAt: epoch.epochAt, thresholdAt: epoch.thresholdAt, lastUserAt: user?.time?.created, lastWriteAt },
           event: { root: true, idle: true, cancelled: false, plan: false, budget: "native-enforced", repeat: epoch.idleCheck.repeat, continue: true, background: [] }, source: info };
       }
+      const retiredSource = sid=>this.retired(sid);
       const input = await evidence();
       if (!input) return null;
       const transport = транспортOpenCode(ctx, { source: input.source, effectiveAgent: input.session.agent,
         refresh: async () => await evidence() ?? {},
         readEntry: async sid => {
           const own = (await proofFor(sid))?.entry;
-          if (input.receipt.transfer) {
+          if (input.receipt.mode==="context") {
+            const plan=await хранилищеПереходов(cwd).read(ключПерехода(input.session));
+            if(!прочестьКонтекст(cwd,plan))return null;
+          } else if (input.receipt.transfer) {
             const source = await proofFor(id,{successorID:sid,expectedTransfer:input.receipt.transfer});
             if (source?.receipt?.transfer !== input.receipt.transfer) return null;
           }

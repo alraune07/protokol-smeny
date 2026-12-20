@@ -32,6 +32,7 @@ export function оценитьПереход({ session: s, receipt: r, policy: p
   if (!s.model || !строка(s.model.id) || !строка(s.model.providerID) || !строка(s.effort) || !строка(s.agent) || !строка(s.permissionsFingerprint)) return отказ("settings");
   if (r.transfer !== undefined && (typeof r.transfer !== "string" || !/^[0-9a-f]{64}$/.test(r.transfer))) return отказ("knowledge-transfer");
   const key = ключПерехода(s);
+  if (r.mode === "context" && !r.transfer) return отказ("knowledge-transfer");
   if (record !== undefined && record !== null) {
     if (record.key !== key || record.sourceID !== s.id || record.cwd !== s.cwd) return отказ("foreign-record");
     if (record.phase === "entered" && строка(record.successorID) && record.successorID !== s.id) return { action: "done", key, successorID: record.successorID };
@@ -43,6 +44,7 @@ export function оценитьПереход({ session: s, receipt: r, policy: p
     action: "create", key, sourceID: s.id, cwd: s.cwd,
     model: structuredClone(s.model), effort: s.effort, agent: s.agent,
     permissionsFingerprint: s.permissionsFingerprint, exitAt: r.at,
+    ...(r.mode === "context" ? { mode: "context", client: s.client } : {}),
     ...(r.transfer === undefined ? {} : { knowledgeTransfer: r.transfer }),
     prompt: ПЕРВЫЙ_ВХОД, fresh: true, archive: false,
   };
@@ -89,6 +91,8 @@ export async function выполнитьПереход(input, { store, transport
       await store.write(plan.key, { ...creating, phase: "failed", reason: "conditions-changed", notCreated: true });
       return отказ("conditions-changed");
     }
+    if (store.reserveSource && !await store.reserveSource(input.session.client,plan.sourceID,plan.key))
+      return отказ("source-already-reserved");
     const result = await transport.create(plan);
     if (!result || !строка(result.id) || result.id === plan.sourceID) throw new Error("creation-result");
     const created = { ...creating, phase: "created", successorID: result.id };

@@ -241,6 +241,11 @@ if (событие === "SessionStart") {
     }
   }
   if (!н.ошибка) начатьХод(н.корень, сессия);
+  if (!н.ошибка && !вход.agent_id) {
+    const {historyHint}=await import("./lib/history-hints.mjs");
+    const подсказка=historyHint(н.корень,вход.prompt);
+    if(подсказка)ответитьИВыйти({hookSpecificOutput:{hookEventName:"UserPromptSubmit",additionalContext:подсказка}});
+  }
   process.exit(0);
 } else if (событие === "PostToolUse") {
   const мирный = видМира(вход);
@@ -251,6 +256,7 @@ if (событие === "SessionStart") {
     const настройки = н.ошибка ? undefined : н.настройки;
     const вид = видДействия(вход, н.корень, настройки);
     записатьДействие(н.корень, сессия, вид, вход.tool_input?.command || вход.tool_input?.file_path || вход.tool_name, {
+      ...(["Edit","Write"].includes(вход.tool_name) && typeof вход.tool_input?.file_path==="string" ? {файл:вход.tool_input.file_path} : {}),
       код: вид === "правка" && правкаКода(вход, true),
       /* инструмент нужен «паре правок» (lib/mir.mjs): правка оболочкой в пару не входит */
       инструмент: String(вход.tool_name || ""),
@@ -283,7 +289,7 @@ if (событие === "SessionStart") {
 } else if (событие === "Stop") {
   const причина = судитьКонецХода(вход, н.корень, сессия, н.ошибка ? undefined : н.настройки);
   if (!причина) process.exit(0);
-  /* Та же форма держания хода, что у рабочей сверки линий em-platform: причина в поток ошибок и код 2. */
+  /* Та же форма держания хода, что у рабочей сверки линий protokol-smeny-public: причина в поток ошибок и код 2. */
   process.stderr.write("\n" + безНевидимых(причина) + "\n", () => process.exit(2));
 } else if (событие === "PreCompact") {
   /*

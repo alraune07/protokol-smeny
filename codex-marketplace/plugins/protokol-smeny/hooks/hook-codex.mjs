@@ -13,6 +13,7 @@ import { безНевидимых } from "../scripts/lib/chistka.mjs";
 import { записатьСостояние } from "../scripts/lib/sostoyanie.mjs";
 import { когдаСдана } from "../scripts/lib/porog.mjs";
 import { переходDesktopCodex } from "../scripts/lib/perehod-codex-router.mjs";
+import { контекстПередан } from "../scripts/lib/perehod-konteksta.mjs";
 import { входПереходаCodex } from "../scripts/lib/perehod-codex-native.mjs";
 
 const knownRoots = JSON.parse(readFileSync(new URL("./sobstvennye-korni.json", import.meta.url), "utf8"));
@@ -125,6 +126,9 @@ function legacy(event, input) {
   const preTool = event === "PreToolUse";
   const deadline = performance.now() + (preTool ? 12_000 : 15_000);
   for (const entry of входыПрибора({ ...input, hook_event_name: event })) {
+    // The wrapper has already checked the bound successor and checkpoint
+    // digest. A second normalization must not lose that decision.
+    if (event === "Stop") entry.передачаКонтекста = input.передачаКонтекста === true;
     const child = spawnSync(process.execPath, [engine, event], {
       cwd: entry.cwd,
       env: { ...process.env, CLAUDE_PROJECT_DIR: entry.cwd, CLAUDE_CODE_SESSION_ID: entry.session_id },
@@ -279,8 +283,19 @@ let input;
 try {
   input = JSON.parse(readFileSync(0, "utf8"));
   // Один удостоверенный путь для всех Stop-веток и независимого Desktop reader.
-  if (input.hook_event_name === "Stop") input = входыПрибора(input)[0];
+  if (input.hook_event_name === "Stop") {
+    input = входыПрибора(input)[0];
+    input.передачаКонтекста = контекстПередан(realpathSync.native(input.cwd),input.session_id);
+  }
   const ordinary = run(input);
+  if(input.hook_event_name==="UserPromptSubmit" && !input.agent_id && !process.exitCode && ordinary && ordinary.continue!==false) {
+    const {historyHint}=await import("../scripts/lib/history-hints.mjs");
+    const h=historyHint(input.cwd,input.prompt);
+    if(h) {
+      const o=ordinary.hookSpecificOutput??={hookEventName:"UserPromptSubmit"};
+      if(!o.additionalContext?.includes(h))o.additionalContext=[o.additionalContext,h].filter(Boolean).join("\n");
+    }
+  }
   let result = ordinary;
   if (!process.exitCode && ordinary?.continue !== false && !запретПрибора(ordinary)) {
     const physical = realpathSync.native(input.cwd);

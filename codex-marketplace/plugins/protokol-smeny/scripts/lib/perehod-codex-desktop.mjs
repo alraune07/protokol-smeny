@@ -9,7 +9,7 @@ import { оценитьПереход, ПЕРВЫЙ_ВХОД } from "./perehod-s
 const wait = reason => ({ action: "wait", reason });
 const same = (plan, input) => {
   const fresh = оценитьПереход(input);
-  return fresh.action === "create" && fresh.key === plan.key && fresh.exitAt === plan.exitAt && fresh.knowledgeTransfer === plan.knowledgeTransfer &&
+  return fresh.action === "create" && fresh.key === plan.key && fresh.mode === plan.mode && fresh.exitAt === plan.exitAt && fresh.knowledgeTransfer === plan.knowledgeTransfer &&
     isDeepStrictEqual(fresh.model, plan.model) && fresh.effort === plan.effort &&
     fresh.agent === plan.agent && fresh.permissionsFingerprint === plan.permissionsFingerprint;
 };
@@ -41,9 +41,10 @@ export async function запроситьDesktop(input, store) {
   if (plan.action !== "create" || input.session.client !== "codex") return plan;
   const previous = await store.read(plan.key);
   if (previous) return previous.phase === "entered" ? { action: "done", successorID: previous.successorID } : wait("already-requested");
-  if (!await store.reserve(plan.key, { ...plan, client: "codex", phase: "requested", epoch: input.session.epoch, sourceTranscript: input.session.transcript })) return wait("reserved");
+  if (!await store.reserve(plan.key, { ...plan, client: "codex", phase: "requested", ...(input.session.rearmed ? {rearmed:true}:{}), epoch: input.session.epoch, sourceTranscript: input.session.transcript })) return wait("reserved");
   return { ...plan, action: "request-desktop", reason:
-    "Смена штатно сдана после собственного порога. Выполни один переход штатными инструментами Codex Desktop: " +
+    (plan.mode === "context" ? "Контекст сохранён. Полная сдача и проверки выпуска остаются отдельными. " : "Смена штатно сдана после собственного порога. ") +
+    "Выполни один переход штатными инструментами Codex Desktop: " +
     "сначала list_projects, выбери единственный local-проект с физическим корнем " + JSON.stringify(plan.cwd) +
     ", затем create_thread с target project/local, прежними моделью/effort и следующим prompt:\n" + поручениеНовогоCodex(plan) +
     "\nПри неизвестном результате не повторяй создание. Не используй projectless, fork, SDK или headless. " +
@@ -62,7 +63,7 @@ export async function связатьПроектDesktop(plan, response, store, p
   });
   if (matching.length !== 1) return wait("project-ambiguous");
   const value = { ...plan, projectID: matching[0].projectId };
-  const committed = await store.write(plan.key, value, { expectedPhase: "requested" });
+  const committed = await store.write(plan.key, value, { expectedPhase: "requested", expectedExitAt: plan.exitAt });
   return committed?.phase === "requested" ? committed : wait("phase-changed");
 }
 
@@ -70,8 +71,9 @@ export async function связатьПроектDesktop(plan, response, store, p
 export async function разрешитьСозданиеDesktop(plan, input, args, callID, store) {
   if (plan?.phase !== "requested" || !plan.projectID || typeof callID !== "string" || !callID ||
       !same(plan, input) || !isDeepStrictEqual(args, аргументыНовогоCodex(plan, plan.projectID))) return wait("create-not-authorized");
+  if (store.reserveSource && !await store.reserveSource("codex", plan.sourceID, plan.key)) return wait("source-already-reserved");
   if (!await store.reserve(ключПопыткиDesktop(plan.key), { phase: "creating", sourceID: plan.sourceID, callID, key: plan.key })) return wait("create-already-attempted");
-  const committed = await store.write(plan.key, { ...plan, phase: "creating", callID }, { expectedPhase: "requested" });
+  const committed = await store.write(plan.key, { ...plan, phase: "creating", callID }, { expectedPhase: "requested", expectedExitAt: plan.exitAt });
   if (committed?.phase !== "creating" || committed.callID !== callID) return wait("phase-changed");
   return { action: "allow", key: plan.key };
 }

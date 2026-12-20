@@ -51,7 +51,7 @@ function relevant(prefix) {
   if (types[0] === "response_item") return types[1] === "function_call_output" ||
     (types[1] === "message" && !/"role"\s*:\s*"(?:assistant|developer|system)"/.test(prefix));
   if (types[0] === "event_msg") return ["token_count", "task_started", "turn_aborted", "turn_cancelled", "context_compacted", "thread_settings_applied", "error"].includes(types[1]) ||
-    (types[1] === "item_completed" && (!types[2] || ["CommandExecution", "FileChange", "HookPrompt"].includes(types[2])));
+    (types[1] === "item_completed" && (!types[2] || ["CommandExecution", "FileChange", "HookPrompt", "UserMessage"].includes(types[2])));
   return false;
 }
 /** История может быть сотни МБ. Держим только один ограниченный управляющий JSONL-элемент.
@@ -72,13 +72,20 @@ function* записи(file) {
         if (prefix.length >= 8192 && !relevant(prefix.toString("utf8"))) { skip = true; parts = []; }
         if (!skip && !oversized) {
           length += piece.length;
-          if (length > 8 * 1024 * 1024) { oversized = true; parts = []; }
+          // A compacted event embeds replacement_history. Its body can be
+          // large; retain the ordinary limit for every other control type.
+          const largeBoundary = length > 8 * 1024 * 1024 && /^\s*\{"timestamp":"[^"]{1,40}",(?:"ordinal":\d+,)?"type":"compacted","payload":\{/.test(prefix.toString("utf8"));
+          if (length > (largeBoundary ? 64 : 8) * 1024 * 1024) { oversized = true; parts = []; }
           else parts.push(Buffer.from(piece));
         }
         if (end < count) {
           if (relevant(prefix.toString("utf8"))) {
             if (oversized) throw new Error("Native control record exceeds bounded parser");
-            if (!skip && length) yield JSON.parse(Buffer.concat(parts, length).toString("utf8"));
+            if (!skip && length) {
+              const row = JSON.parse(Buffer.concat(parts, length).toString("utf8"));
+              if (length > 8 * 1024 * 1024 && (row.type !== "compacted" || !stamp(row.timestamp))) throw new Error("Invalid compacted record");
+              yield row;
+            }
           }
           parts = []; length = 0; prefix = Buffer.alloc(0); skip = false; oversized = false;
         }
@@ -123,6 +130,25 @@ function подготовкаПередСдачейCodex(command, cwd, id, proje
   }
   return false;
 }
+// No evaluation or expansion. Only literal local paths and the exact session
+// identifier may precede the installed script. A pipeline masks its exit code.
+function простойВыходPS(text, id) {
+  const values = new Map();
+  let rest = text.trim();
+  while (rest.startsWith("$")) {
+    const m = /^\$(env:PYTHONIOENCODING|env:PYTHONDONTWRITEBYTECODE|sid|id|plug|pl|py|st|d|vc|cp)[ \t]*=[ \t]*'([a-zA-Zа-яА-ЯёЁ0-9 ._:\/\\-]+)'[ \t]*;\s*/u.exec(rest);
+    if (!m || values.has(m[1])) return false;
+    if (m[1] === "env:PYTHONIOENCODING" ? m[2] !== "utf-8" :
+        m[1] === "env:PYTHONDONTWRITEBYTECODE" ? m[2] !== "1" :
+        ["sid", "id"].includes(m[1]) ? m[2] !== id : !isAbsolute(m[2])) return false;
+    values.set(m[1], m[2]);
+    rest = rest.slice(m[0].length);
+  }
+  const m = /^node(?:\.exe)?[ \t]+"\$(plug|pl)\/scripts\/vyhod\.mjs"[ \t]+--сессия[ \t]+\$(sid|id)[ \t]+--сдаю$/.exec(rest);
+  if (!m || values.get(m[2]) !== id || !values.has(m[1])) return false;
+  return realpathSync.native(join(values.get(m[1]), "scripts/vyhod.mjs")) ===
+    realpathSync.native(fileURLToPath(new URL("../vyhod.mjs", import.meta.url)));
+}
 /** Не приравниваем произвольную оболочку со словом vyhod к штатному выходу. */
 export function штатнаяКомандаВыходаCodex(command, cwd, id, projectTrusted = false) {
   try {
@@ -138,6 +164,7 @@ export function штатнаяКомандаВыходаCodex(command, cwd, id, 
       } else text = command.map(x => JSON.stringify(String(x))).join(" ");
     }
     if (typeof text !== "string" || text.length > 8192) return false;
+    if (powerShell && text.trim().startsWith("$")) return простойВыходPS(text, id);
     if (/[\r\n]/.test(text)) {
       // Bash/sh escapes and cmd continuations have different parsing rules.
       // Accept only the observed native PowerShell sequence, never a guessed shell.
@@ -192,14 +219,25 @@ export function неподтверждённаяПодготовкаCodex(comman
   if (!Array.isArray(command)) return false;
   const index = command.findIndex(a => ["-command", "-c", "-lc", "/c"].includes(String(a).toLowerCase()));
   const text = command[index + 1];
-  if (index < 0 || typeof text !== "string" || !/[\r\n]/.test(text)) return false;
+  if (index < 0 || typeof text !== "string" || text.length > 8192) return false;
+  if (/(?:vyhod\.mjs|montazh\.py)[^\r\n]*(?:--сдаю|--sdat|--sdayu)(?:\s|[|;]|$)/u.test(text) &&
+      !штатнаяКомандаВыходаCodex(command, cwd, id, projectTrusted)) return true;
+  if (!/[\r\n]/.test(text)) return false;
   const lines = text.split(/\r?\n/).map(x => x.trim()).filter(Boolean);
   return lines.length > 1 && штатнаяКомандаВыходаCodex(lines.at(-1), cwd, id, projectTrusted) &&
     !штатнаяКомандаВыходаCodex(command, cwd, id, projectTrusted);
 }
 
 export function отпечатокПравCodex(context, id, meta = {}) {
-  if (!context?.permission_profile || !context.active_permission_profile?.id || !context.approval_policy || !context.approvals_reviewer || !Array.isArray(meta.runtime_workspace_roots)) return null;
+  if (!context?.permission_profile || !context.approval_policy || !context.approvals_reviewer ||
+      !Array.isArray(meta.runtime_workspace_roots)) return null;
+  // Older Desktop logs omit the preset name. Normalize only the exact
+  // observed policy for comparison. No setting is applied to either window.
+  const legacy = context.active_permission_profile == null && context.permission_profile.type === "disabled" &&
+    Object.keys(context.permission_profile).length === 1 && context.sandbox_policy?.type === "danger-full-access" &&
+    Object.keys(context.sandbox_policy).length === 1 && context.approval_policy === "never" &&
+    context.approvals_reviewer === "user" && context.file_system_sandbox_policy == null;
+  if (!context.active_permission_profile?.id && !legacy) return null;
   const normalize = value => {
     if (typeof value === "string") {
       const path = value.replaceAll("\\", "/").replace(/^\/\/\?\//, "");
@@ -210,7 +248,7 @@ export function отпечатокПравCodex(context, id, meta = {}) {
     return value && typeof value === "object" ? Object.fromEntries(Object.entries(value).map(([k, v]) => [k, normalize(v)])) : value;
   };
   return createHash("sha256").update(JSON.stringify(canonical(normalize({
-    profile: context.permission_profile, active: context.active_permission_profile,
+    profile: context.permission_profile, active: context.active_permission_profile ?? { id: ":danger-full-access" },
     approval: context.approval_policy, reviewer: context.approvals_reviewer,
     sandbox: context.sandbox_policy, filesystem: context.file_system_sandbox_policy,
     runtimeWorkspaceRoots: meta.runtime_workspace_roots,
@@ -227,7 +265,7 @@ export function порогПереходаCodex(cwd, { projectTrusted = false } 
   return { ceiling: 900000, fraction: 0.9 };
 }
 
-export function прочестьОкноПереходаCodex(input, { home = process.env.CODEX_HOME || join(homedir(), ".codex"), threshold = { ceiling: 900000, fraction: 0.9 }, identityOnly = false } = {}) {
+export function прочестьОкноПереходаCodex(input, { home = process.env.CODEX_HOME || join(homedir(), ".codex"), threshold = { ceiling: 900000, fraction: 0.9 }, identityOnly = false, since = null } = {}) {
   let rows;
   try {
     if (threshold.blocked || !Number.isSafeInteger(threshold.ceiling) || threshold.ceiling < 1 || ![0.88, 0.9].includes(threshold.fraction)) return null;
@@ -244,10 +282,14 @@ export function прочестьОкноПереходаCodex(input, { home = pr
     let epochAt = Math.max(stamp(m.timestamp ?? meta.timestamp), stamp(input.границаCodex)), thresholdAt = 0, lastUserAt = 0, lastWriteAt = 0, control = null;
     let used = null, window = null, background = null, cancelled = false, limited = false, delivery = null, lastCommand = null;
     let runtimeRoots = m.runtime_workspace_roots, providerID = m.model_provider;
-    let commandState = null;
-    let pendingUser = null;
+    let commandState = null, lastWritePath = null, lowAt = 0, ownerAt = 0;
+    let pendingUser = null, beforeThreshold = null;
+    const amendments = [];
+    let unmatched = 0, incomplete = false, sealedUserAt = null;
     for (const row of rows) {
       const p = row.payload ?? {}, at = stamp(row.timestamp);
+      if (since && at > since && sealedUserAt === null)
+        sealedUserAt = Math.max(lastUserAt,pendingUser?.at??0);
       if (row.type === "compacted" || (row.type === "event_msg" && p.type === "context_compacted")) {
         if (at >= epochAt) { epochAt = at; thresholdAt = 0; used = null; window = null; }
       }
@@ -271,7 +313,19 @@ export function прочестьОкноПереходаCodex(input, { home = pr
       if (row.type === "response_item" && p.type === "message" && p.role === "user") {
         const text = (p.content ?? []).filter(c => typeof c?.text === "string").map(c => c.text).join("\n");
         if (pendingUser) lastUserAt = Math.max(lastUserAt, pendingUser.at);
+        if (since && at > since) unmatched++;
         pendingUser = { at, text, id: p.id ?? row.metadata?.retained_source?.id?.message_id };
+      }
+      if (row.type === "event_msg" && p.type === "item_completed" && p.thread_id === id && p.item?.type === "UserMessage") {
+        if (since && at > since) {
+          if (unmatched !== 1 || !p.item.id || amendments.length >= 10) incomplete = true;
+          else amendments.push({id:p.item.id, at});
+          unmatched = 0;
+        }
+        const words=(p.item.content??[]).map(x=>x.text??"").join("").trim();
+        if (words && !/^(?:This is an app-generated request|<hook_prompt|<codex_delegation|# AGENTS\.md instructions)/.test(words)) ownerAt=at;
+        if (!at) return null;
+        lastUserAt = Math.max(lastUserAt, at);
       }
       if (row.type === "event_msg" && p.type === "item_completed" && p.thread_id === id && p.item?.type === "HookPrompt" &&
           pendingUser?.id && p.item.id === pendingUser.id && Array.isArray(p.item.fragments) && p.item.fragments.length) {
@@ -282,7 +336,10 @@ export function прочестьОкноПереходаCodex(input, { home = pr
           typeof f.hookRunId === "string" && f.hookRunId.startsWith("stop:") && f.hookRunId === parts[index][1] && f.text === parts[index][2]);
         const plain = fragments.length === 1 && typeof fragments[0].hookRunId === "string" && fragments[0].hookRunId.startsWith("stop:") && fragments[0].text === pendingUser.text;
         // Только host item ID + точные native fragments. Совпадение текста владельца с reason не даёт исключения.
-        if (wrapped || plain) pendingUser = null;
+        if (wrapped || plain) {
+          if (since && pendingUser.at > since) unmatched--;
+          pendingUser = null;
+        }
       }
       // Desktop доставляет поручение нового окна не как role:user, а собственным bridge-элементом.
       // Обычный stdout/function output другого инструмента не считается словом владельца или связью окон.
@@ -290,6 +347,7 @@ export function прочестьОкноПереходаCodex(input, { home = pr
           ["create_thread", "send_message_to_thread"].includes(p.name) && typeof p.output === "string") {
         const match = /^<codex_delegation>\s*<source_thread_id>([a-f0-9-]{36})<\/source_thread_id>\s*<input>([\s\S]*)<\/input>\s*<\/codex_delegation>\s*$/i.exec(p.output);
         if (match) {
+          if (since && at > since) incomplete = true;
           lastUserAt = Math.max(lastUserAt, at);
           if (p.name === "create_thread" && !delivery) {
             delivery = { sourceID: match[1], text: match[2] };
@@ -316,15 +374,28 @@ export function прочестьОкноПереходаCodex(input, { home = pr
       if (row.type === "event_msg" && ["turn_aborted", "turn_cancelled"].includes(p.type)) cancelled = true;
       if (row.type === "event_msg" && p.type === "task_started") cancelled = false;
       if (row.type === "event_msg" && p.type === "error" && /limit|quota|budget.*exhaust|credit.*exhaust/i.test(JSON.stringify(p.codex_error_info ?? p.code ?? p.error?.code ?? p.message ?? ""))) limited = true;
-      if (row.type === "event_msg" && p.type === "item_completed" && p.item?.type === "FileChange") lastWriteAt = Math.max(lastWriteAt, at);
+      if (row.type === "event_msg" && p.type === "item_completed" && p.item?.type === "FileChange" && at >= lastWriteAt) {
+        const files = Array.isArray(p.item.changes) ? p.item.changes :
+          Object.entries(p.item.changes??{}).map(([path,value])=>({path:value?.move_path ? null : path}));
+        lastWritePath = p.item.status === "completed" && Array.isArray(files) && files.length === 1 &&
+          typeof files[0]?.path === "string" ? files[0].path : null;
+        lastWriteAt = at;
+      }
       if (row.type === "event_msg" && p.type === "item_completed" && p.item?.type === "CommandExecution")
         lastCommand = { at, command: p.item.command, success: p.item.status === "completed" && p.item.exit_code === 0 };
       if (row.type === "event_msg" && p.type === "token_count") {
         if (p.rate_limits && [p.rate_limits.primary, p.rate_limits.secondary].some(x => typeof x?.used_percent === "number"))
           limited = [p.rate_limits.primary, p.rate_limits.secondary].some(x => x?.used_percent >= 100);
         used = p.info?.last_token_usage?.input_tokens; window = p.info?.model_context_window;
+        if (Number.isSafeInteger(used) && used > 0 && Number.isSafeInteger(window) && window > 0 &&
+            used < Math.min(threshold.ceiling, Math.floor(window*threshold.fraction)) * 0.75) lowAt=at;
         if (Number.isSafeInteger(used) && Number.isSafeInteger(window) && window > 0 && at >= epochAt &&
-            used >= Math.min(threshold.ceiling, Math.floor(window * threshold.fraction)) && !thresholdAt) thresholdAt = at;
+            used >= Math.min(threshold.ceiling, Math.floor(window * threshold.fraction)) && !thresholdAt) {
+          thresholdAt = at;
+          // Preserve the work that qualified this window before the threshold.
+          // Keep tracking lastUserAt, the real commands, budget and live background below.
+          beforeThreshold = { lowAt, ownerAt };
+        }
       }
     }
     if (identityOnly) return { id, cwd, delivery, createdAt: stamp(m.timestamp ?? meta.timestamp) };
@@ -336,7 +407,8 @@ export function прочестьОкноПереходаCodex(input, { home = pr
       id, client: "codex", cwd, epoch: String(epochAt), epochAt, thresholdAt, lastUserAt, lastWriteAt,
       model: { id: control.model, providerID }, effort: control.effort, agent: m.agent_role ?? "codex", permissionsFingerprint,
       createdAt: stamp(m.timestamp ?? meta.timestamp), parentID: null,
-      control, background, cancelled, limited, delivery, lastCommand, runtimeWorkspaceRoots: structuredClone(runtimeRoots), transcript: path,
+      sealedUserAt, amendments: since && !incomplete && unmatched===0 ? amendments : null,
+      control, background, cancelled, limited, delivery, lastCommand, lastWritePath, lowAt, ownerAt, beforeThreshold: thresholdAt ? beforeThreshold : null, runtimeWorkspaceRoots: structuredClone(runtimeRoots), transcript: path,
     };
   } catch { return null; } finally { rows?.return(); }
 }
@@ -376,7 +448,7 @@ export async function свидетельстваПроектногоCodex(cwd, i
     const handed = обычныйJSON(join(home, ".claude", line === "sonentis" ? "otmetki-sonentis" : "otmetki", "vyhod-sdan-" + id + ".json"));
     let receipt = null;
     try { if (handed?.сессия === id && realpathSync.native(handed.корень) === cwd && stamp(handed.когда)) receipt = { id, cwd, at: stamp(handed.когда) }; } catch { /* не свой корень */ }
-    return { receipt, lastWriteAt: native.lastWriteAt,
+    return { receipt, lastWriteAt: native.lastWriteAt, lastWritePath:native.lastWritePath,
       entry: full ? { id, cwd, at, accepted: true, full: true } : null };
   }
   const adapter = join(cwd, ".codex/montazh/montazh.py"), directory = join(cwd, ".codex/montazh/state/sessions", id);
@@ -406,5 +478,5 @@ export async function свидетельстваПроектногоCodex(cwd, i
       pathKey(closed.cwd) === pathKey(cwd) && realpathSync.native(closed.cwd) === cwd && stamp(closed.at) === exitAt;
   } catch { /* Missing, foreign or unverifiable publication is not a closed shift. */ }
   return { receipt: published && handed?.klyuch === key.klyuch && exitAt >= stamp(meta.epoch) && exitAt <= Date.now() ? { id, cwd, at: exitAt, transfer: closed.transfer } : null,
-    entry: full ? { id, cwd, at, accepted: true, full: true } : null, lastWriteAt: native.lastWriteAt };
+    entry: full ? { id, cwd, at, accepted: true, full: true } : null, lastWriteAt: native.lastWriteAt, lastWritePath:native.lastWritePath };
 }

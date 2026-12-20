@@ -816,7 +816,7 @@ function хукиСобытия(папка, событие, значение) {
         const вТексте = (т) => (корень ? String(т).replace(/\$\{CLAUDE_PLUGIN_ROOT\}/g, корень.replace(/\\/g, "/")) : String(т));
         const команда = Array.isArray(х.args) ? вТексте(х.command) : х.command;
         const аргументы = Array.isArray(х.args) ? х.args.map((а) => вТексте(а)) : null;
-        const ключ = JSON.stringify([команда, аргументы, х.shell]);
+        const ключ = JSON.stringify([команда, аргументы, х.shell, корень ?? null]);
         if (видел.has(ключ)) continue;
         видел.add(ключ);
         итог.push({
@@ -1821,7 +1821,7 @@ export default {
 
     const выполнить = async (событие, значение, вход, допСреда) => {
       if(событие==="PreToolUse"){
-        const why=переходСмены?.protect(вход);
+        const why=переходСмены?.protect(вход) || (await переходСмены?.retired?.(вход.session_id) ? "Контекст передан другому окну. Предметная работа здесь остановлена." : null);
         if(why)return [{код:0,stdout:JSON.stringify({hookSpecificOutput:{hookEventName:"PreToolUse",permissionDecision:"deny",permissionDecisionReason:why}}),stderr:"",мс:0,хук:{команда:"protocol-transition-state"}}];
       }
       const хуки = хукиСобытия(папка, событие, значение);
@@ -1839,7 +1839,10 @@ export default {
       });
       await услышатьХуки(событие, итоги, вход);
       if (событие === "PostToolUse" && !вход.agent_id && вход.permission_mode !== "plan") {
-        try { await переходСмены?.afterTool(вход.session_id, { used: ЗАПОЛНЕНИЕ_ПОРОГА.get(вход.session_id), threshold: порогОкна }); }
+        try {
+          const notice = await переходСмены?.afterTool(вход.session_id, { used: ЗАПОЛНЕНИЕ_ПОРОГА.get(вход.session_id), threshold: порогОкна });
+          if(typeof notice==="string") положитьРазово(вход.session_id,notice);
+        }
         catch (error) { лог("переход-учёт-сбой", { sid: хвост(вход.session_id), тип: String(error.name) }); }
         const предупреждение = итоги.some(row => /ПАМЯТЬ РАЗГОВОРА ПОЧТИ ПОЛНА|ПОРОГ ПАМЯТИ/.test(контекстОтвета(row) || ""));
         if (предупреждение) {
@@ -2403,8 +2406,10 @@ export default {
         const последний = [...м].reverse().find((с) => с.type === "assistant");
         const текст = (последний?.content ?? []).filter((ч) => ч?.type === "text").map((ч) => ч.text).join("\n");
         const держаний = ДЕРЖАНИЯ.get(sid) ?? 0;
+        const передачаКонтекста = !держаний && await переходСмены?.technicalStop?.(sid,авторитетныйФон) === true;
         const итоги = await выполнить("Stop", undefined, {
           ...основаВхода(sid, "Stop", путь),
+          передачаКонтекста,
           stop_hook_active: держаний > 0,
           last_assistant_message: текст,
           background_tasks: фоновые.map((ф) => ({ id: String(ф.id ?? ф.sessionID ?? ""), description: String(ф.description ?? ф.command ?? "") })),
