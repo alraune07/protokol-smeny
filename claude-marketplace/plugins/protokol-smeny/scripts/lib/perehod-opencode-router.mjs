@@ -25,6 +25,32 @@ export function роутерПереходаOpenCode(ctx, directory, { projectTr
     const epoch=load(id);
     return proofs(cwd,id,{projectTrusted,epochAt:epoch?.epochAt,nativeStartAt:epoch?.nativeStartAt,...extra});
   };
+  // A sealed file alone cannot prove that the owner still wants the same work.
+  async function livePoint(record) {
+    try {
+      if (!record || record.mode !== "context" || record.cwd !== cwd || !valid(record.sourceID)) return false;
+      const sid = record.sourceID, epoch = load(sid);
+      if (epoch?.context?.exitAt !== record.exitAt || epoch.context.knowledgeTransfer !== record.knowledgeTransfer ||
+          !epoch.idleCheck?.accepted || epoch.idleCheck.repeat !== false || epoch.idleCheck.backgroundCount !== 0) return false;
+      const sourceProof = await proofFor(sid);
+      const messages = await ctx.session.context({ sessionID:sid });
+      const info = await ctx.session.get({ sessionID:sid });
+      const assistant = [...messages].reverse().find(m=>m.type==="assistant");
+      const users = messages.filter(m=>m.type==="user");
+      if (info.id!==sid || info.parentID || info.outcome!=="succeeded" || !assistant || assistant.error ||
+          (info.agent??assistant.agent)!=="build" || !users.length ||
+          users.some(m=>!Number.isSafeInteger(m.time?.created) || m.time.created>record.exitAt) ||
+          !Number.isSafeInteger(info.time?.idle) || !Number.isSafeInteger(info.time?.busy) ||
+          info.time.busy>epoch.idleCheck.at || info.time.idle<epoch.idleCheck.at) return false;
+      const native=окноOpenCode(info,"build"),work=работаOpenCode(messages,sid);
+      if(!work || native.cwd!==cwd || native.permissionsFingerprint!==record.permissionsFingerprint ||
+          native.effort!==record.effort || native.model.id!==record.model.id || native.model.providerID!==record.model.providerID ||
+          ключПерехода({...native,client:"opencode",epoch:epoch.epoch,thresholdAt:epoch.thresholdAt})!==record.key)return false;
+      const receipt=передачаКонтекста({...native,...epoch,client:"opencode",background:[],
+        lastUserAt:users.at(-1).time.created,lastWriteAt:work.lastWriteAt,lastCommand:work.commands.at(-1)},sourceProof,{plan:record});
+      return receipt?.transfer===record.knowledgeTransfer && !!прочестьКонтекст(cwd,record);
+    } catch { return false; }
+  }
   async function entry(id) {
     if (!policy() || !valid(id)) return null;
     const info = await ctx.session.get({ sessionID: id });
@@ -35,7 +61,7 @@ export function роутерПереходаOpenCode(ctx, directory, { projectTr
     const epoch = load(id);
     const proof = (await proofFor(id))?.entry;
     if(record.mode==="context"){
-      if(!прочестьКонтекст(cwd,record))return null;
+      if(!await livePoint(record))return {action:"wait",notice:"Переход удержан. Источник остановлен, изменился или недоступен. Не продолжай прежнее дело. Сверь последние сообщения владельца."};
     }else if(record.knowledgeTransfer){
       const sourceEpoch=load(record.sourceID);
       const source=await proofFor(record.sourceID,{successorID:id,expectedTransfer:record.knowledgeTransfer});
@@ -194,7 +220,7 @@ export function роутерПереходаOpenCode(ctx, directory, { projectTr
           const own = (await proofFor(sid))?.entry;
           if (input.receipt.mode==="context") {
             const plan=await хранилищеПереходов(cwd).read(ключПерехода(input.session));
-            if(!прочестьКонтекст(cwd,plan))return null;
+            if(!await livePoint(plan))return null;
           } else if (input.receipt.transfer) {
             const source = await proofFor(id,{successorID:sid,expectedTransfer:input.receipt.transfer});
             if (source?.receipt?.transfer !== input.receipt.transfer) return null;
