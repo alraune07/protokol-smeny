@@ -2454,8 +2454,17 @@ export default {
           }
         }
         if (!неДержать && !держаний && !упалМолча.length && Array.isArray(авторитетныйФон) && !авторитетныйФон.length) {
-          const notice = await переходСмены?.beforeStop?.(sid);
-          if (notice) причины.unshift(notice);
+          const delivered = await переходСмены?.beforeStop?.(sid, async notice => {
+            const text = [notice,...new Set(причины.filter(Boolean))].join("\n\n");
+            ДЕРЖАНИЯ.set(sid, держаний + 1);
+            await ctx.session.synthetic({sessionID:sid,text:обрезать("Stop hook feedback:\n"+text),
+              description:"Хук Stop (протокол смены)",delivery:"queue",resume:true});
+          });
+          if (delivered) {
+            if (delivered === "returned") ДЕРЖАНИЯ.set(sid, 0);
+            лог("переход-доставка",{sid:хвост(sid),delivered});
+            return;
+          }
         }
         const причина = [...new Set(причины.filter(Boolean))].join("\n\n");
         if (упалМолча.length) положитьРазово(sid, `⚠️ Хук Stop не сработал — сверка конца хода не прошла: ${упалМолча.join("; ")}. Доложи владельцу и запиши строку в журнал смены.`);

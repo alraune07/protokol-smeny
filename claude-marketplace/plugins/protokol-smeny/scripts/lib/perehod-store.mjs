@@ -52,17 +52,17 @@ export function хранилищеПереходов(root) {
         // The same exclusive update serializes first use and return. A
         // successful first tool claim is terminal even for a stale caller.
         if (returnUnclaimed) {
-          if(previous?.client!=="opencode" || previous.mode!=="context" || previous.key!==key ||
+          if(!["codex","opencode"].includes(previous?.client) || previous.client!==value.client || previous.mode!=="context" || previous.key!==key ||
              previous.sourceID!==value.sourceID || previous.successorID!==value.successorID ||
              previous.exitAt!==expectedExitAt || !previous.successorID ||
              !(["created","prompted"].includes(previous.phase) ||
                (previous.phase==="entered" && previous.firstToolPending===true)))return previous;
-          const returned={...previous,phase:"returned",firstToolPending:false,reason:"source-changed-before-use"};
+          const returned={...previous,action:"create",phase:"returned",firstToolPending:false,reason:"source-changed-before-use",autoResume:value.autoResume===true};
           записатьСостояние(path,JSON.stringify(returned)+"\n");
           return returned;
         }
         if (ackFirstTool && previous?.phase==="entered" && previous.firstToolPending===true &&
-            previous.client==="opencode" && previous.mode==="context" && previous.key===key &&
+            ["codex","opencode"].includes(previous.client) && previous.client===value.client && previous.mode==="context" && previous.key===key &&
             previous.successorID===value.successorID && previous.exitAt===expectedExitAt) {
           const confirmed={...previous,firstToolPending:false};
           записатьСостояние(path,JSON.stringify(confirmed)+"\n");

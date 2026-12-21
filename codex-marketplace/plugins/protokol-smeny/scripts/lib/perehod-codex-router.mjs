@@ -129,13 +129,23 @@ export async function переходDesktopCodex(input, { prepare = value => val
     const note="Получатель не допущен. Продолжай в этом окне по последнему поручению с учётом отмены, лимита и обычного входа. Не создавай другое окно.";
     if (event==="PostToolUse" && readPeer(input,refused.successorID)) return context(event,note);
     const live=event==="Stop" && authorization ? evidence(prepare(input),{threshold:порогПереходаCodex(cwd,{projectTrusted})}) : null;
-    if (live && live.id===refused.sourceID && !live.cancelled && !live.limited && !live.parentID &&
+    if (refused.autoResume && live && live.lastUserAt<=refused.exitAt && live.id===refused.sourceID && !live.cancelled && !live.limited && !live.parentID &&
         live.control?.collaboration_mode?.mode!=="plan" && live.control?.permission_mode!=="plan" &&
         live.epoch===refused.epoch && !input.stop_hook_active && input.continue!==false && !input.agent_id &&
         !input.reason && input.permission_mode!=="plan" &&
         await storeFor(cwd).reserve(createHash("sha256").update("return:"+refused.key).digest("hex"),
           {phase:"return-notified",sourceID:input.session_id})) return {decision:"block",reason:note};
     return null;
+  }
+  // Return only an authenticated, unused transfer. The ordinary entry,
+  // cancellation, budget and permissions of A remain in effect.
+  const ticket=records.find(r=>r.client==="codex" && r.mode==="context" && ["create","done"].includes(r.action) && r.cwd===cwd &&
+    r.successorID===input.session_id && uuid(r.sourceID) && r.sourceID!==input.session_id &&
+    (r.phase==="created" || (r.phase==="entered" && r.firstToolPending===true)));
+  async function giveBack(r,autoResume=false) {
+    if(!r || input.agent_id || r.successorID!==input.session_id || !r.callID)return false;
+    const saved=await storeFor(cwd).write(r.key,{...r,autoResume},{returnUnclaimed:true,expectedExitAt:r.exitAt});
+    return saved?.phase==="returned";
   }
   const outgoing=records.find(r=>r.mode==="context" && r.sourceID===input.session_id &&
     r.cwd===cwd && ["creating","created","entered"].includes(r.phase) && r.action);
@@ -172,12 +182,20 @@ export async function переходDesktopCodex(input, { prepare = value => val
       result.action === "done" ? "Собственный полный вход окна " + result.successorID + " подтверждён. Этот ход заверши, старый чат сохрани." :
         "Результат перехода: " + result.reason + ". Не повторяй создание.");
   }
+  if(ticket && (!authorization || modeDenied) && !input.agent_id) {
+    await giveBack(ticket);
+    return event==="PreToolUse"?deny("Допуск приостановлен. Старую передачу не продолжай."):null;
+  }
   if ((!authorization || modeDenied) && !possibleIncoming)
     return event === "PreToolUse" && isCreate && record ? deny("Переход отключён, отменён или не разрешён в этом режиме. Создание не запускается.") : null;
   input = prepare(input);
   const threshold = порогПереходаCodex(cwd, { projectTrusted });
   const native = evidence(input, { ignoreUserText: record?.continuationReason ? [record.continuationReason] : [], threshold });
   if (!native) {
+    if(ticket && !input.agent_id){
+      await giveBack(ticket);
+      return event==="PreToolUse"?deny("Настройки получателя не подтверждены. Не продолжай передачу."):null;
+    }
     const identity = evidence(input, { identityOnly: true });
     const incomingUnknown = identity?.delivery && records.some(r => r.action === "create" && r.phase !== "entered" &&
       r.sourceID === identity.delivery.sourceID && identity.delivery.text === поручениеНовогоCodex(r));
@@ -188,6 +206,31 @@ export async function переходDesktopCodex(input, { prepare = value => val
       deny("Нативные настройки входящего окна не подтверждены; существующее или ещё не связанное создание удержано до сверки.") : null;
   }
   const store = storeFor(cwd);
+  if(ticket && !input.agent_id && (native.limited || native.cancelled || native.control?.permission_mode==="plan" ||
+      native.control?.collaboration_mode?.mode==="plan" || native.id!==ticket.successorID ||
+      native.delivery?.sourceID!==ticket.sourceID || native.delivery?.text!==поручениеНовогоCodex(ticket))) {
+    await giveBack(ticket);
+    return event==="PreToolUse"?deny("Работа по передаче удержана. Сверь исходное окно."):null;
+  }
+  if(ticket?.phase==="entered" && !input.agent_id) {
+    if(event!=="PreToolUse")return null;
+    const a=evidence(prepare({...input,session_id:ticket.sourceID,transcript_path:ticket.sourceTranscript}),
+      {threshold,since:ticket.exitAt});
+    const unchanged=a && a.id===ticket.sourceID && a.epoch===ticket.epoch && !a.cancelled && !a.limited &&
+      a.lastUserAt===ticket.reviewedThrough && a.control?.collaboration_mode?.mode!=="plan" &&
+      a.control?.permission_mode!=="plan" && matchesTicket(a,ticket) && !a.parentID &&
+      a.model?.id===ticket.model.id && a.model.providerID===ticket.model.providerID && a.effort===ticket.effort &&
+      a.agent===ticket.agent && a.lastWriteAt<=ticket.exitAt && !(a.lastCommand?.at>ticket.exitAt) &&
+      Array.isArray(a.background) && !a.background.length && native.permissionsFingerprint===ticket.successorPermissionsFingerprint;
+    let validPoint=false;
+    if(unchanged)try{validPoint=!!сообщениеКонтекста(cwd,ticket)}catch{}
+    if(!validPoint){
+      await giveBack(ticket);
+      return deny("Источник изменился до первой команды. Остановись, не продолжай старое поручение.");
+    }
+    const ack=await store.write(ticket.key,ticket,{ackFirstTool:true,expectedExitAt:ticket.exitAt});
+    return ack?.phase==="entered" && ack.firstToolPending===false?null:deny("Не подтверждён первый шаг получателя.");
+  }
   const incoming = records.filter(r => r.action==="create" && r.phase !== "entered" && r.cwd === cwd && native.delivery?.sourceID === r.sourceID && native.delivery.text === поручениеНовогоCodex(r));
   const declared = claimData(native.delivery?.text);
   const completedIncoming = declared && records.some(r => r.phase === "entered" && r.sourceID === native.delivery.sourceID && r.sourceID === declared[1] && r.key === declared[2] && r.successorID === native.id);
@@ -195,7 +238,7 @@ export async function переходDesktopCodex(input, { prepare = value => val
     return event === "PreToolUse" ? deny("Подлинная доставка полного поручения этому окну не подтверждена.") : null;
   if (incoming.length > 1) return event === "PreToolUse" ? deny("Неоднозначная связь нового окна: работа удержана до сверки.") : null;
   let equivalentFull=false;
-  let entryPlan, rejectBeforeEntry, extra="";
+  let entryPlan, rejectBeforeEntry, reviewedThrough, extra="";
   if (incoming.length) {
     let source=incoming[0];
     const diagnostic=readPeer(input,source.sourceID);
@@ -212,13 +255,10 @@ export async function переходDesktopCodex(input, { prepare = value => val
         if (latest.phase!=="creating") break;
       }
     }
-    rejectBeforeEntry=async message=>{
-      if(!["PreToolUse","Stop"].includes(event) || modeDenied || native.control?.collaboration_mode?.mode==="plan" || native.cancelled || native.limited ||
-         source.mode!=="context" || source.phase!=="created" || typeof source.pendingAdmission!=="boolean" ||
-         source.successorID!==native.id || !(native.createdAt>=source.exitAt)) return hold(message);
-      const saved=await store.write(source.key,{...source,phase:"returned",pendingAdmission:false,reason:"recipient-settings"},
-        {expectedPhase:"created",expectedCallID:source.callID,expectedExitAt:source.exitAt,expectedPending:source.pendingAdmission});
-      if(saved?.phase!=="returned")return hold(message);
+    rejectBeforeEntry=async (message,resume=false)=>{
+      if(!["PreToolUse","Stop"].includes(event)||source.mode!=="context"||source.phase!=="created"||
+         source.successorID!==native.id || !(native.createdAt>=source.exitAt))return hold(message);
+      if(!await giveBack(source,resume))return hold(message);
       return event==="Stop"?null:deny(message+" Работа возвращена источнику. Второе окно не создавай.");
     };
     const mismatch=[
@@ -239,11 +279,12 @@ export async function переходDesktopCodex(input, { prepare = value => val
         sourceWindow.model.id !== source.model.id || sourceWindow.model.providerID !== source.model.providerID ||
         sourceWindow.effort !== source.effort || sourceWindow.agent !== source.agent)
       return rejectBeforeEntry("Состояние, лимит, настройки или эпоха источника изменились. Сверь read_thread "+source.sourceID+".");
+    reviewedThrough=sourceWindow.lastUserAt;
     entryPlan=source;
     if (source.permissionsFingerprint!==native.permissionsFingerprint || sourceWindow.permissionsFingerprint!==source.permissionsFingerprint) {
       const equivalent = equivalentFull = sameFullWorkspace(sourceWindow,native);
       if (source.mode!=="context" || (!equivalent && !verifiedWorkspace(sourceWindow,native)))
-        return rejectBeforeEntry("Не совпадают права окон. Расширение и неизвестные профили запрещены. Сверь read_thread "+source.sourceID+".");
+        return rejectBeforeEntry("Не совпадают права окон. Расширение и неизвестные профили запрещены. Сверь read_thread "+source.sourceID+".",true);
       // Only B's own verified profile is used for admission. Preserve A's fingerprint in the receipt.
       entryPlan={...source,permissionsFingerprint:native.permissionsFingerprint};
       if (!equivalent) extra+=" Desktop открыл окно с ограниченными правами проекта. Оставь их в силе.";
@@ -292,12 +333,14 @@ export async function переходDesktopCodex(input, { prepare = value => val
       let notice=null;
       try{if(source.mode==="context")notice=сообщениеКонтекста(cwd,source)}
       catch{return rejectBeforeEntry("Точка изменилась во время входа.")}
-      const saved = await store.write(source.key, { ...source, ...accepted, enteredAt:proof.entry.at,pendingAdmission:false,
+      const saved = await store.write(source.key, { ...source, ...accepted, enteredAt:proof.entry.at,pendingAdmission:false,reviewedThrough,firstToolPending:!!notice,
         successorPermissionsFingerprint:native.permissionsFingerprint, restrictedFallback:source.permissionsFingerprint!==native.permissionsFingerprint && !equivalentFull, ownVisualRootDifference:equivalentFull },
         {expectedPhase:"created",expectedCallID:source.callID,expectedExitAt:source.exitAt});
       if (saved?.phase!=="entered" || saved.successorID!==native.id)
         return event==="PreToolUse" ? deny("Сверь запись входа. Повторное создание запрещено.") : null;
       if (notice) return event==="Stop"?{decision:"block",reason:notice+extra}:context(event,notice+extra);
+    } else if (source.mode==="context" && event==="Stop"){
+      return rejectBeforeEntry("Экзамен не подтверждён.");
     } else if (source.mode === "context" && event === "PostToolUse") {
       return context(event, "Сначала пройди полный вход. Сохранённое дело будет передано после твоего экзамена." + extra);
     }

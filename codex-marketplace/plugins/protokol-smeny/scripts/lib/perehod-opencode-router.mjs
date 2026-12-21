@@ -1,6 +1,7 @@
 /** Реактивный переход родного профиля OpenCode: только после durable execution.succeeded. */
 import { lineage } from "./continuity.mjs";
 import { join } from "node:path";
+import { createHash } from "node:crypto";
 import { realpathSync, readdirSync } from "node:fs";
 import { профильOpenCode, роднойСтартOpenCode, свидетельстваOpenCode, работаOpenCode, свежестьСдачиOpenCode, пишетВСостояниеПерехода } from "./perehod-opencode-profiles.mjs";
 import { папкаСостояния, записатьСостояние } from "./sostoyanie.mjs";
@@ -56,7 +57,7 @@ export function роутерПереходаOpenCode(ctx, directory, { projectTr
       {returnUnclaimed:true,expectedExitAt:record.exitAt});
     return saved?.phase==="returned";
   }
-  async function entry(id,canDeliver=true) {
+  async function entry(id,canDeliver=true,deliver=null) {
     if (!policy() || !valid(id)) return null;
     const info = await ctx.session.get({ sessionID: id });
     const tag = info.metadata?.protocolTransfer;
@@ -74,9 +75,24 @@ export function роутерПереходаOpenCode(ctx, directory, { projectTr
     }
     const accepted = принятьВход(record, окноOpenCode(info, record.agent), proof, id);
     if (accepted.action === "done") {
-      const notice=record.mode==="context"?сообщениеКонтекста(cwd,record):null;
+      let notice=null;
+      if(record.mode==="context"){
+        const once=createHash("sha256").update("notice:"+tag.key+":"+id).digest("hex");
+        if(!await store.reserve(once,{phase:"notice-reserved",sourceID:record.sourceID,successorID:id}))
+          return {action:"wait"};
+        try {
+          notice=сообщениеКонтекста(cwd,record);
+          if(deliver)await deliver(notice);
+        } catch {
+          await returnUnused(record);
+          return {action:"wait",reason:"notice-delivery"};
+        }
+      }
+      const current=await store.read(tag.key);
+      if(!current||current.successorID!==id||current.exitAt!==record.exitAt ||
+         !["prompted","created"].includes(current.phase))return {action:"wait"};
       const saved=await store.write(tag.key, { ...record, ...accepted, enteredAt:proof.at, firstToolPending:!!notice },
-        {expectedPhase:record.phase,expectedExitAt:record.exitAt});
+        {expectedPhase:current.phase,expectedExitAt:record.exitAt});
       if(saved?.phase!=="entered"||saved.successorID!==id)return {action:"wait"};
       if(notice)return {...accepted,notice};
     }
@@ -114,9 +130,10 @@ export function роутерПереходаOpenCode(ctx, directory, { projectTr
       save(id,{...epoch,context:{exitAt:receipt.at,knowledgeTransfer:receipt.transfer}});
       return true;
     },
-    async beforeStop(id){
-      const accepted=await entry(id);
-      return accepted?.action==="done"?accepted.notice??null:null;
+    async beforeStop(id,deliver){
+      if(typeof deliver!=="function")return null;
+      const accepted=await entry(id,true,deliver);
+      return accepted?.reason==="notice-delivery"?"returned":accepted?.notice&&accepted.action==="done"?"sent":null;
     },
     async retired(id,sourceOnly=false) {
       if(!valid(id) || !policy())return false;
