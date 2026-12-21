@@ -74,13 +74,18 @@ export async function выполнитьПереход(input, { store, transport
   const plan = оценитьПереход({ ...input, record: previous });
   if (plan.action === "done") return plan;
   if (plan.action === "verify-entry") {
+    // Only the receiving hook can deliver a context notice. A replayed
+    // completion from the source has no output channel in the receiver.
+    if (previous.mode==="context")return plan;
     const successor = await transport.read(plan.successorID);
-    const accepted = принятьВход(first, successor, await transport.readEntry(plan.successorID), plan.successorID);
-    if (accepted.action === "done") await store.write(first.key, { ...previous, ...accepted });
+    const entry=await transport.readEntry(plan.successorID);
+    const accepted = принятьВход(first, successor, entry, plan.successorID);
+    if (accepted.action === "done") await store.write(first.key, { ...previous, ...accepted, enteredAt:entry.at });
     return accepted;
   }
   if (plan.action !== "create") return plan;
   const creating = { ...plan, phase: "creating" };
+  let promptStarted=false;
   if (!await store.reserve(plan.key, creating)) return отказ("reserved");
   try {
     // Проверка условий прямо перед побочным действием: пользователь мог отменить работу.
@@ -92,10 +97,13 @@ export async function выполнитьПереход(input, { store, transport
       return отказ("conditions-changed");
     }
     if (store.reserveSource && !await store.reserveSource(input.session.client,plan.sourceID,plan.key))
-      return отказ("source-already-reserved");
+      {
+        await store.write(plan.key,{...creating,phase:"failed",notCreated:true,noPrompt:true,reason:"source-already-reserved"},{expectedPhase:"creating"});
+        return отказ("source-already-reserved");
+      }
     const result = await transport.create(plan);
     if (!result || !строка(result.id) || result.id === plan.sourceID) throw new Error("creation-result");
-    const created = { ...creating, phase: "created", successorID: result.id };
+    const created = { ...creating, phase: "created", successorID: result.id, noPrompt:true };
     await store.write(plan.key, created);
     const successor = await transport.read(result.id);
     const ready = s => своёОкно(plan, s, result.id) && s.fresh === true && время(s.createdAt) && s.createdAt >= plan.exitAt && таЖеМодель(s.model, plan.model) && s.effort === plan.effort && s.agent === plan.agent && s.permissionsFingerprint === plan.permissionsFingerprint;
@@ -103,17 +111,23 @@ export async function выполнитьПереход(input, { store, transport
     const beforePrompt = await transport.refresh(input);
     if (оценитьПереход(beforePrompt).action !== "create" || beforePrompt.receipt?.at !== plan.exitAt || оценитьПереход(beforePrompt).knowledgeTransfer !== plan.knowledgeTransfer || ключПерехода(beforePrompt.session) !== plan.key || !таЖеМодель(beforePrompt.session.model, plan.model) || beforePrompt.session.effort !== plan.effort || beforePrompt.session.agent !== plan.agent || beforePrompt.session.permissionsFingerprint !== plan.permissionsFingerprint) throw new Error("conditions-changed-before-prompt");
     if (!ready(await transport.read(result.id))) throw new Error("successor-changed-before-prompt");
+    const readyToPrompt={...created,noPrompt:false};
+    await store.write(plan.key,readyToPrompt,{expectedPhase:"created"});
+    const saved=await store.read(plan.key);
+    if(saved?.phase!=="created"||saved.successorID!==result.id||saved.noPrompt!==false)throw Error("prompt-reservation");
+    promptStarted=true;
     await transport.prompt(result.id, plan.prompt);
     const observed = await store.read(plan.key);
     if (observed?.phase === "entered" && observed.successorID === result.id) return { action: "done", key: plan.key, successorID: result.id };
-    const committed = await store.write(plan.key, { ...created, phase: "prompted" });
+    const committed = await store.write(plan.key, { ...readyToPrompt, phase: "prompted" },{expectedPhase:"created"});
     if (committed?.phase === "entered" && committed.successorID === result.id) return { action: "done", key: plan.key, successorID: result.id };
     return { action: "verify-entry", key: plan.key, successorID: result.id };
   } catch {
     // Даже ошибка create могла прийти ПОСЛЕ создания. Запись остаётся, слепого повтора не будет.
     const saved = await store.read(plan.key);
     if (saved?.phase === "entered") return { action: "done", key: plan.key, successorID: saved.successorID };
-    const committed = await store.write(plan.key, { ...(saved ?? creating), phase: "failed", reason: "transport-failure" });
+    const committed = await store.write(plan.key, { ...(saved ?? creating), phase: promptStarted && plan.mode==="context" ? "created":"failed",
+      noPrompt:!promptStarted,reason:"transport-failure" },{expectedPhase:saved?.phase});
     if (committed?.phase === "entered") return { action: "done", key: plan.key, successorID: committed.successorID };
     return отказ("transport-failure");
   }

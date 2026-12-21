@@ -319,7 +319,11 @@ export function прочестьОкноПереходаCodex(input, { home = pr
       if (row.type === "event_msg" && p.type === "item_completed" && p.thread_id === id && p.item?.type === "UserMessage") {
         if (since && at > since) {
           if (unmatched !== 1 || !p.item.id || amendments.length >= 10) incomplete = true;
-          else amendments.push({id:p.item.id, at});
+          else {
+            const parts=p.item.content;
+            if(!Array.isArray(parts)||!parts.length||parts.some(x=>x.type!=="text"||typeof x.text!=="string"||x.truncated)) incomplete=true;
+            else amendments.push({id:p.item.id,at,textHash:createHash("sha256").update(parts.map(x=>x.text).join("")).digest("hex")});
+          }
           unmatched = 0;
         }
         const words=(p.item.content??[]).map(x=>x.text??"").join("").trim();

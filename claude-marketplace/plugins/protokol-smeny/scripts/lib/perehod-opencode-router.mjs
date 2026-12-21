@@ -51,14 +51,14 @@ export function роутерПереходаOpenCode(ctx, directory, { projectTr
       return receipt?.transfer===record.knowledgeTransfer && !!прочестьКонтекст(cwd,record);
     } catch { return false; }
   }
-  async function entry(id) {
+  async function entry(id,canDeliver=true) {
     if (!policy() || !valid(id)) return null;
     const info = await ctx.session.get({ sessionID: id });
     const tag = info.metadata?.protocolTransfer;
     if (!tag || !/^[a-f0-9]{64}$/.test(tag.key) || !valid(tag.sourceID)) return null;
     const store = хранилищеПереходов(cwd), record = await store.read(tag.key);
     if (!record || record.successorID !== id || record.sourceID !== tag.sourceID || !["created", "prompted"].includes(record.phase)) return null;
-    const epoch = load(id);
+    if(record.noPrompt || (record.mode==="context" && !canDeliver))return null;
     const proof = (await proofFor(id))?.entry;
     if(record.mode==="context"){
       if(!await livePoint(record))return {action:"wait",notice:"Переход удержан. Источник остановлен, изменился или недоступен. Не продолжай прежнее дело. Сверь последние сообщения владельца."};
@@ -69,8 +69,11 @@ export function роутерПереходаOpenCode(ctx, directory, { projectTr
     }
     const accepted = принятьВход(record, окноOpenCode(info, record.agent), proof, id);
     if (accepted.action === "done") {
-      await store.write(tag.key, { ...record, ...accepted, enteredAt:proof.at });
-      if(record.mode==="context")return { ...accepted, notice:сообщениеКонтекста(cwd,record) };
+      const notice=record.mode==="context"?сообщениеКонтекста(cwd,record):null;
+      const saved=await store.write(tag.key, { ...record, ...accepted, enteredAt:proof.at, firstToolPending:!!notice },
+        {expectedPhase:record.phase,expectedExitAt:record.exitAt});
+      if(saved?.phase!=="entered"||saved.successorID!==id)return {action:"wait"};
+      if(notice)return {...accepted,notice};
     }
     return accepted;
   }
@@ -89,7 +92,7 @@ export function роутерПереходаOpenCode(ctx, directory, { projectTr
   return {
     async technicalStop(id, background) {
       const epoch = valid(id) && load(id);
-      if (epoch?.thresholdAt && await this.retired(id))return false;
+      if (epoch?.thresholdAt && await this.retired(id,true))return false;
       if (!policy() || !epoch?.thresholdAt || epoch.cwd !== cwd || epoch.id !== id ||
           !Array.isArray(background) || background.length) return false;
       const info = await ctx.session.get({ sessionID:id });
@@ -106,13 +109,38 @@ export function роутерПереходаOpenCode(ctx, directory, { projectTr
       save(id,{...epoch,context:{exitAt:receipt.at,knowledgeTransfer:receipt.transfer}});
       return true;
     },
-    async retired(id) {
+    async beforeStop(id){
+      const accepted=await entry(id);
+      return accepted?.action==="done"?accepted.notice??null:null;
+    },
+    async retired(id,sourceOnly=false) {
       if(!valid(id) || !policy())return false;
+      if(!sourceOnly){
+        // The pre-tool gate must run before a tool can change the project.
+        try{
+          const info=await ctx.session.get({sessionID:id});
+          const tag=info?.metadata?.protocolTransfer;
+          if(tag){
+            if(info.id!==id||!valid(tag.sourceID)||!/^[a-f0-9]{64}$/.test(tag.key))return true;
+            const store=хранилищеПереходов(cwd),plan=await store.read(tag.key);
+            if(!plan||plan.key!==tag.key||plan.cwd!==cwd||plan.sourceID!==tag.sourceID||plan.successorID!==id||
+               plan.noPrompt||!["created","prompted","entered"].includes(plan.phase))return true;
+            if(plan.mode==="context" && (plan.phase!=="entered"||plan.firstToolPending)){
+              if(!await livePoint(plan))return true;
+              if(plan.phase==="entered"){
+                const saved=await store.write(tag.key,{...plan,firstToolPending:false},
+                  {expectedPhase:"entered",expectedExitAt:plan.exitAt,ackFirstTool:true});
+                if(saved?.firstToolPending!==false)return true;
+              }
+            }
+          }
+        }catch{return true}
+      }
       const dir=папкаСостояния(cwd);
       return readdirSync(dir).filter(n=>/^perehod-[0-9a-f]{64}\.json$/.test(n)).some(n=>{
         const plan=обычныйJSON(join(dir,n),16384);
         return plan?.mode==="context" && plan.client==="opencode" && plan.cwd===cwd && plan.sourceID===id &&
-          n==="perehod-"+plan.key+".json" && ["creating","created","prompted","entered","failed"].includes(plan.phase) && !plan.notCreated;
+          n==="perehod-"+plan.key+".json" && ["creating","created","prompted","entered","failed"].includes(plan.phase) && !plan.notCreated && !(plan.phase==="failed"&&plan.noPrompt===true);
       });
     },
     protect(input){return профильOpenCode(cwd,{projectTrusted})&&пишетВСостояниеПерехода(input,cwd)?"Папку состояния автосмены пишут только её штатные приборы; квитанции и резервирование не являются заметками агента.":null;},
@@ -137,7 +165,7 @@ export function роутерПереходаOpenCode(ctx, directory, { projectTr
     },
     async afterTool(id, usage) {
       if (!policy() || !valid(id)) return;
-      if (await this.retired(id))return;
+      if (await this.retired(id,true))return;
       const result = await entry(id);
       if(result?.notice)return result.notice;
       const epoch = load(id);
@@ -166,7 +194,7 @@ export function роутерПереходаOpenCode(ctx, directory, { projectTr
     async completed(event) {
       const id = event?.data?.sessionID;
       if (event?.type !== "session.execution.succeeded" || !policy() || !valid(id)) return null;
-      await entry(id);
+      await entry(id,false);
       async function evidence() {
         const now = Date.now(), p = policy(), epoch = load(id);
         const info = await ctx.session.get({ sessionID: id });
@@ -211,7 +239,7 @@ export function роутерПереходаOpenCode(ctx, directory, { projectTr
           session: { ...native, client: "opencode", epoch: epoch.epoch, epochAt: epoch.epochAt, thresholdAt: epoch.thresholdAt, lastUserAt: user?.time?.created, lastWriteAt },
           event: { root: true, idle: true, cancelled: false, plan: false, budget: "native-enforced", repeat: epoch.idleCheck.repeat, continue: true, background: [] }, source: info };
       }
-      const retiredSource = sid=>this.retired(sid);
+      const retiredSource = sid=>this.retired(sid,true);
       const input = await evidence();
       if (!input) return null;
       const transport = транспортOpenCode(ctx, { source: input.source, effectiveAgent: input.session.agent,

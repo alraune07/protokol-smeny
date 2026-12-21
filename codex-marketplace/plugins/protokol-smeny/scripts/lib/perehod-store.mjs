@@ -36,7 +36,7 @@ export function хранилищеПереходов(root) {
       finally { closeSync(fd); }
       return true;
     },
-    async write(key, value, { expectedPhase, expectedCallID, expectedExitAt, expectedPending } = {}) {
+    async write(key, value, { expectedPhase, expectedCallID, expectedExitAt, expectedPending, ackFirstTool=false } = {}) {
       const lock = file(key) + ".lock"; let fd;
       // Критическая секция целиком синхронна. Между процессами — wx, после аварии
       // занятый lock не даёт разрешения перезаписать состояние или создать окно заново.
@@ -49,6 +49,13 @@ export function хранилищеПереходов(root) {
         const path = file(key); let previous;
         try { previous = JSON.parse(readFileSync(path, "utf8")); }
         catch (error) { if (error.code !== "ENOENT") throw error; }
+        if (ackFirstTool && previous?.phase==="entered" && previous.firstToolPending===true &&
+            previous.client==="opencode" && previous.mode==="context" && previous.key===key &&
+            previous.successorID===value.successorID && previous.exitAt===expectedExitAt) {
+          const confirmed={...previous,firstToolPending:false};
+          записатьСостояние(path,JSON.stringify(confirmed)+"\n");
+          return confirmed;
+        }
         if (previous?.phase === "entered" || previous?.phase === "returned" ||
             (expectedPending!==undefined && previous?.pendingAdmission!==expectedPending)) return previous;
         if ((expectedExitAt !== undefined && previous?.exitAt !== expectedExitAt) ||

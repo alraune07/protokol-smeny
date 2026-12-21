@@ -2453,6 +2453,10 @@ export default {
             else if (!РАЗОВЫЙ.get(sid)?.includes(фон)) положитьРазово(sid, фон);
           }
         }
+        if (!неДержать && !держаний && !упалМолча.length && Array.isArray(авторитетныйФон) && !авторитетныйФон.length) {
+          const notice = await переходСмены?.beforeStop?.(sid);
+          if (notice) причины.unshift(notice);
+        }
         const причина = [...new Set(причины.filter(Boolean))].join("\n\n");
         if (упалМолча.length) положитьРазово(sid, `⚠️ Хук Stop не сработал — сверка конца хода не прошла: ${упалМолча.join("; ")}. Доложи владельцу и запиши строку в журнал смены.`);
         if (!причина || неДержать) {
