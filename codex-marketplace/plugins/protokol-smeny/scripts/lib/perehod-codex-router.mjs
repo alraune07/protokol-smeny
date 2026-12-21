@@ -40,6 +40,30 @@ function verifiedWorkspace(from, to) {
   return Object.keys(expected).every(k=>isDeepStrictEqual(c[k],expected[k])) &&
     fingerprint(expected,to)===to.permissionsFingerprint;
 }
+// Desktop may register a window's own visualization directory after startup.
+// Accept only two exact full-access presets and the single project root with
+// or without its own dated display folder. Never override native permissions.
+function sameFullWorkspace(from, to) {
+  if (process.platform !== "win32" || from.cwd !== to.cwd || from.id === to.id) return false;
+  const full = {permission_profile:{type:"disabled"},sandbox_policy:{type:"danger-full-access"},
+    approval_policy:"never",approvals_reviewer:"user", active_permission_profile:{id:":danger-full-access"}};
+  return [from,to].every(s => {
+    const roots = s.runtimeWorkspaceRoots, c = s.control;
+    if (!uuid(s.id) || !c || !Array.isArray(roots) || roots[0] !== s.cwd ||
+        ![1,2].includes(roots.length) || c.file_system_sandbox_policy != null ||
+        !Object.keys(full).every(k=>isDeepStrictEqual(c[k],full[k]))) return false;
+    if (roots.length === 2) {
+      const dt = new Date(s.createdAt);
+      if (!Number.isSafeInteger(s.createdAt) || !Number.isFinite(dt.valueOf())) return false;
+      const date = [dt.getFullYear(),dt.getMonth()+1,dt.getDate()].map(n=>String(n).padStart(2,"0"));
+      if (roots[1] !== join(homedir(),".codex","visualizations",...date,s.id)) return false;
+    }
+    const meta={runtime_workspace_roots:roots};
+    return отпечатокПравCodex(full,s.id,meta) === s.permissionsFingerprint &&
+           отпечатокПравCodex(c,s.id,meta) === s.permissionsFingerprint;
+  });
+}
+
 function readPeer(input,id) {
   return uuid(id) && /^(?:mcp__codex_app(?:__|\.)|codex_app\.)read_thread$/.test(input.tool_name) && input.tool_input?.threadId===id &&
     (input.tool_input.hostId??"local")==="local";
@@ -80,12 +104,31 @@ export async function переходDesktopCodex(input, { prepare = value => val
     .map(n => обычныйJSON(join(folder, n), 16384)).filter(r => r && (r.client === "codex" || (r.client == null && uuid(r.sourceID)))) : [];
   const pending = records.filter(r => r.sourceID === input.session_id && r.cwd === cwd && r.action === "create" && r.phase !== "entered");
   if (pending.length > 1) return event === "PreToolUse" && isCreate ? deny("Несколько эпох перехода требуют сверки; повторное создание запрещено.") : null;
-  const record = pending[0];
+  let record = pending[0];
   const stockRequest=isCreate && (claim(input.tool_input?.prompt) || input.tool_input?.prompt?.trim()==="Войди в смену.");
   const parent=records.find(r=>r.phase==="entered" && r.successorID===input.session_id && r.cwd===cwd);
   const handed=records.some(r=>r.phase==="entered" && r.sourceID===input.session_id && r.successorID && r.cwd===cwd);
   if (event==="PreToolUse" && (stockRequest || (isCreate && record)) && (handed || (parent && record && !record.rearmed)))
     return deny("Повторное открытие по старой передаче запрещено.");
+  // Only a confirmed, unused recipient may return ownership. A lost
+  // create response is never proof that no window was created.
+  const refused = records.find(r=>r.phase==="returned" && r.mode==="context" && r.cwd===cwd &&
+    r.action==="create" && (r.sourceID===input.session_id || r.successorID===input.session_id));
+  if (refused) {
+    if (refused.successorID===input.session_id)
+      return event==="PreToolUse" ? deny("Передача отклонена до входа. Работу сохраняет источник "+refused.sourceID+".") : null;
+    if (event==="PreToolUse" && isCreate) return deny("Окно уже создавалось. Повтор запрещён.");
+    const note="Получатель не допущен. Продолжай в этом окне по последнему поручению с учётом отмены, лимита и обычного входа. Не создавай другое окно.";
+    if (event==="PostToolUse" && readPeer(input,refused.successorID)) return context(event,note);
+    const live=event==="Stop" && authorization ? evidence(prepare(input),{threshold:порогПереходаCodex(cwd,{projectTrusted})}) : null;
+    if (live && live.id===refused.sourceID && !live.cancelled && !live.limited && !live.parentID &&
+        live.control?.collaboration_mode?.mode!=="plan" && live.control?.permission_mode!=="plan" &&
+        live.epoch===refused.epoch && !input.stop_hook_active && input.continue!==false && !input.agent_id &&
+        !input.reason && input.permission_mode!=="plan" &&
+        await storeFor(cwd).reserve(createHash("sha256").update("return:"+refused.key).digest("hex"),
+          {phase:"return-notified",sourceID:input.session_id})) return {decision:"block",reason:note};
+    return null;
+  }
   const outgoing=records.find(r=>r.mode==="context" && r.sourceID===input.session_id &&
     r.cwd===cwd && ["creating","created","entered"].includes(r.phase) && r.action);
   if (event==="PreToolUse" && outgoing) {
@@ -142,6 +185,7 @@ export async function переходDesktopCodex(input, { prepare = value => val
   if ((bound || (declared && !completedIncoming)) && !incoming.length)
     return event === "PreToolUse" ? deny("Подлинная доставка полного поручения этому окну не подтверждена.") : null;
   if (incoming.length > 1) return event === "PreToolUse" ? deny("Неоднозначная связь нового окна: работа удержана до сверки.") : null;
+  let equivalentFull=false;
   let entryPlan, extra="";
   if (incoming.length) {
     let source=incoming[0];
@@ -159,6 +203,14 @@ export async function переходDesktopCodex(input, { prepare = value => val
         if (latest.phase!=="creating") break;
       }
     }
+    const rejectBeforeEntry=async message=>{
+      if(event!=="PreToolUse" || modeDenied || native.control?.collaboration_mode?.mode==="plan" || native.cancelled || native.limited ||
+         source.mode!=="context" || source.phase!=="created" || !source.pendingAdmission ||
+         source.successorID!==native.id || !(native.createdAt>=source.exitAt)) return hold(message);
+      const saved=await store.write(source.key,{...source,phase:"returned",pendingAdmission:false,reason:"recipient-settings"},
+        {expectedPhase:"created",expectedCallID:source.callID,expectedExitAt:source.exitAt,expectedPending:true});
+      return saved?.phase==="returned" ? deny(message+" Работа возвращена источнику. Второе окно не создавай.") : hold(message);
+    };
     const mismatch=[
       [source.phase!=="created","создание ещё не подтверждено"],
       [source.successorID!==native.id,"ID получателя"],
@@ -166,7 +218,7 @@ export async function переходDesktopCodex(input, { prepare = value => val
       [source.model.id!==native.model.id || source.model.providerID!==native.model.providerID,"модель или поставщик"],
       [source.effort!==native.effort,"уровень рассуждения"],[source.agent!==native.agent,"агент"]
     ].filter(x=>x[0]).map(x=>x[1]);
-    if (mismatch.length) return hold("Вход удержан ("+mismatch.join(", ")+"). Сверь read_thread источника "+source.sourceID+". Создание не повторяй.");
+    if (mismatch.length) return rejectBeforeEntry("Вход удержан ("+mismatch.join(", ")+"). Сверь read_thread источника "+source.sourceID+". Создание не повторяй.");
     if (native.cancelled || native.limited || native.control?.collaboration_mode?.mode==="plan" || modeDenied)
       return hold("Получатель остановлен, ограничен или в режиме плана. Не продолжай работу.");
     const sourceWindow = source.sourceTranscript ? evidence(prepare({ ...input, session_id: source.sourceID, transcript_path: source.sourceTranscript }),
@@ -179,11 +231,21 @@ export async function переходDesktopCodex(input, { prepare = value => val
       return hold("Состояние, лимит, настройки или эпоха источника изменились. Сверь read_thread "+source.sourceID+".");
     entryPlan=source;
     if (source.permissionsFingerprint!==native.permissionsFingerprint) {
-      if (source.mode!=="context" || !verifiedWorkspace(sourceWindow,native))
-        return hold("Не совпадают права окон. Расширение и неизвестные профили запрещены. Сверь read_thread "+source.sourceID+".");
+      const equivalent = equivalentFull = sameFullWorkspace(sourceWindow,native);
+      if (source.mode!=="context" || (!equivalent && !verifiedWorkspace(sourceWindow,native)))
+        return rejectBeforeEntry("Не совпадают права окон. Расширение и неизвестные профили запрещены. Сверь read_thread "+source.sourceID+".");
       // Only B's own verified profile is used for admission. Preserve A's fingerprint in the receipt.
       entryPlan={...source,permissionsFingerprint:native.permissionsFingerprint};
-      extra+=" Desktop открыл окно с ограниченными правами проекта. Оставь их в силе.";
+      if (!equivalent) extra+=" Desktop открыл окно с ограниченными правами проекта. Оставь их в силе.";
+    }
+    // A competing rejection must never revive A after B has been allowed to work.
+    if (source.pendingAdmission && event==="PreToolUse" && !diagnostic) {
+      const admitted=await store.write(source.key,{...source,pendingAdmission:false},
+        {expectedPhase:"created",expectedCallID:source.callID,expectedExitAt:source.exitAt,expectedPending:true});
+      if (admitted?.phase!=="created" || admitted.pendingAdmission!==false)
+        return deny("Приём уже изменился. Не начинай работу по устаревшей передаче.");
+      incoming[0]=source=admitted;
+      entryPlan={...source,permissionsFingerprint:native.permissionsFingerprint};
     }
     let sealed=sourceWindow;
     if (sourceWindow.lastUserAt>source.exitAt) {
@@ -226,7 +288,7 @@ export async function переходDesktopCodex(input, { prepare = value => val
     if (accepted.action === "done") {
       const notice = source.mode === "context" ? сообщениеКонтекста(cwd, source) : null;
       const saved = await store.write(source.key, { ...source, ...accepted, enteredAt:proof.entry.at,
-        successorPermissionsFingerprint:native.permissionsFingerprint, restrictedFallback:entryPlan!==source },
+        successorPermissionsFingerprint:native.permissionsFingerprint, restrictedFallback:source.permissionsFingerprint!==native.permissionsFingerprint && !equivalentFull, ownVisualRootDifference:equivalentFull },
         {expectedPhase:"created",expectedCallID:source.callID,expectedExitAt:source.exitAt});
       if (saved?.phase!=="entered" || saved.successorID!==native.id)
         return event==="PreToolUse" ? deny("Сверь запись входа. Повторное создание запрещено.") : null;
@@ -248,6 +310,20 @@ export async function переходDesktopCodex(input, { prepare = value => val
   if (handed || (received && !rearmed)) {
     if (event==="PreToolUse" && (stockRequest || (isCreate && record))) return deny("Это уже получатель. Не создавай следующее окно при входе.");
     return null;
+  }
+  // A preflight denial may leave a requested record across compaction.
+  // Retire only a request with no attempt, after a new verified entry.
+  if (record?.phase==="requested" && record.mode==="context" && native.thresholdAt &&
+      native.epochAt>record.exitAt && Number(record.epoch)<native.epochAt &&
+      proof?.entry?.full && proof.entry.accepted && proof.entry.id===native.id &&
+      proof.entry.cwd===cwd && proof.entry.at>=native.epochAt && !unknownAttempt &&
+      !native.cancelled && !native.limited && !native.parentID &&
+      !records.some(r=>r.sourceID===native.id && r.phase==="source-reserved") &&
+      (event==="PostToolUse" || event==="Stop")) {
+    const retired=await store.write(record.key,{...record,phase:"not-created",action:"cancelled",
+      reason:"unused-request-before-compact"},{expectedPhase:"requested",expectedExitAt:record.exitAt});
+    if (retired?.phase!=="not-created") return null;
+    record=null;
   }
   const canTransfer = native.thresholdAt && !native.limited && !native.cancelled && !native.parentID &&
     native.control?.permission_mode !== "plan" && native.control?.collaboration_mode?.mode !== "plan";
@@ -312,7 +388,11 @@ export async function переходDesktopCodex(input, { prepare = value => val
         return deny("Закрытая передача изменилась или уже занята; create не вызывался.");
       }
     }
-    return allowed.action === "allow" ? null : deny("Переход Desktop удержан: " + allowed.reason + ". Не повторяй создание вслепую.");
+    if (allowed.action==="allow") return null;
+    const why=!record?.projectID ? "нужна точная привязка list_projects" :
+      !proof?.entry && record.mode==="context" ? "проверь доверие к проектному входу и экзамен" :
+      !valid ? "сверь актуальность точки и поздние сообщения" : "сверь параметры и состояние попытки";
+    return deny("Переход Desktop удержан: "+allowed.reason+". "+why+". Не повторяй создание вслепую.");
   }
   if (event === "PostToolUse" && record?.phase === "requested" && tool === "list_projects" && valid) {
     const bound = await связатьПроектDesktop(record, input.tool_response, store, p => realpathSync.native(p));

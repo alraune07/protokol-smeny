@@ -84,7 +84,7 @@ export async function завершитьСозданиеDesktop(plan, response, 
   const result = parseResult(response);
   const id = result?.threadId;
   const okay = typeof id === "string" && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id) && id !== plan.sourceID;
-  const value = { ...plan, phase: okay && !cancelled ? "created" : "failed", ...(okay ? { successorID: id } : { reason: "creation-result-unknown" }),
+  const value = { ...plan, phase: okay && !cancelled ? "created" : "failed", ...(okay ? { successorID: id, ...(plan.mode==="context" && !cancelled ? {pendingAdmission:true}:{}) } : { reason: "creation-result-unknown" }),
     ...(cancelled ? { reason: "source-cancelled" } : {}) };
   const committed = await store.write(plan.key, value, { expectedPhase: "creating", expectedCallID: callID });
   return committed.phase === "entered" ? { action: "done", successorID: committed.successorID } :

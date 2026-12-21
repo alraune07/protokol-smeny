@@ -55,6 +55,19 @@ function coveredByProject(rule, cwd, input) {
   }
 }
 
+// Trust the project entry reader independently of the current tool matcher.
+// This never suppresses a native tool guard or authorizes a tool call.
+function trustedEntry(rule, cwd, input) {
+  if (coveredByProject(rule, cwd, input)) return true;
+  if (input.hook_event_name !== "PreToolUse" || !rule?.path) return false;
+  try {
+    return realpathSync.native(rule.path) === cwd &&
+      coveredByProject(rule,cwd,{hook_event_name:"SessionStart",source:"startup"}) &&
+      coveredByProject(rule,cwd,{hook_event_name:"PreToolUse",tool_name:"Bash"}) &&
+      coveredByProject(rule,cwd,{hook_event_name:"PostToolUse",tool_name:"Bash"});
+  } catch { return false; }
+}
+
 function matcherApplies(matcher, input) {
   if (!matcher || matcher === "*") return true;
   const values = {
@@ -288,6 +301,14 @@ try {
     input.передачаКонтекста = контекстПередан(realpathSync.native(input.cwd),input.session_id);
   }
   const ordinary = run(input);
+  if(input.hook_event_name==="SessionStart" && !input.agent_id && !process.exitCode && ordinary && ordinary.continue!==false &&
+      existsSync(join(input.cwd,".protokol/nastroyki.json"))) {
+    try {
+      const {guide}=await import("../scripts/lib/knowledge.mjs");
+      const out=ordinary.hookSpecificOutput??={hookEventName:"SessionStart"};
+      out.additionalContext=[out.additionalContext,guide(input.cwd)].filter(Boolean).join("\n");
+    } catch { /* Optional, independent of entry. */ }
+  }
   if(input.hook_event_name==="UserPromptSubmit" && !input.agent_id && !process.exitCode && ordinary && ordinary.continue!==false) {
     const {historyHint}=await import("../scripts/lib/history-hints.mjs");
     const h=historyHint(input.cwd,input.prompt);
@@ -299,7 +320,7 @@ try {
   let result = ordinary;
   if (!process.exitCode && ordinary?.continue !== false && !запретПрибора(ordinary)) {
     const physical = realpathSync.native(input.cwd);
-    const transfer = await переходDesktopCodex(input, { prepare: item => входПереходаCodex(item, { line: словоЛинии(item.cwd) }), projectTrusted: knownRoots.some(rule => coveredByProject(rule, physical, input)) });
+    const transfer = await переходDesktopCodex(input, { prepare: item => входПереходаCodex(item, { line: словоЛинии(item.cwd) }), projectTrusted: knownRoots.some(rule => trustedEntry(rule, physical, input)) });
     if (transfer) result = { ...ordinary, ...transfer,
       ...(transfer.hookSpecificOutput ? { hookSpecificOutput: { ...ordinary.hookSpecificOutput, ...transfer.hookSpecificOutput,
         ...(ordinary.hookSpecificOutput?.additionalContext && transfer.hookSpecificOutput.additionalContext ?

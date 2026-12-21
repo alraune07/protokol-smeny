@@ -11,12 +11,20 @@ import { одноСтрока } from "./lib/chistka.mjs";
 import { найтиНастройки } from "./lib/nastroyki.mjs";
 import { искать } from "./lib/znaem.mjs";
 import { включитьЧистыйВывод } from "./lib/chistka.mjs";
-import { historyHint } from "./lib/history-hints.mjs";
 включитьЧистыйВывод();
-const прежнее=historyHint(process.env.CLAUDE_PROJECT_DIR||process.cwd(),process.argv.slice(2).join(" "));
-if(прежнее)console.log(прежнее);
-
 const н = найтиНастройки(process.env.CLAUDE_PROJECT_DIR || process.cwd());
+const здесь = н.корень || process.env.CLAUDE_PROJECT_DIR || process.cwd();
+const запрос = process.argv.slice(2).filter(a=>!a.startsWith("--")).join(" ").trim();
+const карта=process.argv.includes("--проверить-карту")||process.argv.includes("--карта");
+try {
+  const {guide,inspectMap}=await import("./lib/knowledge.mjs");
+  const x=inspectMap(здесь,запрос);
+  if(карта||x.name&&!process.argv.includes("--полностью"))console.log(guide(здесь,запрос));
+  if(карта){
+    for(const link of x.items)console.log("  │ "+x.name+":"+link.line+" → "+link.path);
+    process.exit(x.errors.length && process.argv.includes("--проверить-карту")?1:0);
+  }
+}catch{if(карта){console.error("Карта недоступна");process.exit(1)}}
 if (!н.есть) {
   console.log("Протокола смены в этом проекте нет: не найден .protokol/nastroyki.json (до ближайшего .git).");
   process.exit(3);
@@ -25,7 +33,6 @@ if (н.ошибка) {
   console.log(`🔴 Файл настроек протокола сломан: ${одноСтрока(н.файл, 200)}\n   ${н.ошибка}`);
   process.exit(2);
 }
-const запрос = process.argv.slice(2).filter((а) => !/^--/.test(а)).join(" ").trim();
 if (!запрос) {
   console.log('protokol-znaem "<тема>": что уже записано про тему — решения, план, передача, долги, каноны, журнал проекта.');
   process.exit(2);
@@ -63,4 +70,12 @@ console.log(
     ? "\n⚠️ Порядок силы: решения владельца > план > передача > долги > каноны > журнал; при споре побеждает верхний. Любой слой мог протухнуть: живой код сильнее."
     : "\n🔴 ОТРИЦАНИЕ ПОИСКА — НЕ ФАКТ. «Не нашлось» значит «по ЭТИМ словам не нашлось», а не «этого нет»: попробуй другие формы слов, код (С-028) и латиницу, посмотри сам предмет, прежде чем сказать владельцу «нет».",
 );
-process.exit(0);
+if (!process.argv.includes("--полностью")) {
+ try {
+  const {supplement}=await import("./lib/znaem-context.mjs");
+  const original=слои.flatMap(s=>(s.совпадения||[]).map(m=>m.файл+":"+m.номер+" "+(m.заголовок||""))).join("\n");
+  const more=supplement(здесь,запрос,original,{cfg:н.настройки,deep:process.argv.includes("--опыт")});
+  if(more)console.log(more);
+ } catch { /* Optional data never blocks a native result. */ }
+}
+process.exitCode=0;
