@@ -85,16 +85,19 @@ export function фонИзСобытийCodex(строки, сессия, ход
     const список = p.state?.command_sessions?.sessions;
     if (!список || typeof список !== "object" || Array.isArray(список)) continue;
     for (const [id, задача] of Object.entries(список)) {
-      задачи.delete(id);
-      // Полная ведомость включает фон прошлых ходов. Берём лишь изменения в этом ходе.
-      if (!p.full && /^[1-9]\d{0,14}$/.test(id) && String(задача?.session_id) === id &&
-          ["Running", "Exited"].includes(задача?.status)) задачи.set(id, задача.status);
+      if (!/^[1-9]\d{0,14}$/.test(id) || p.full) continue;
+      if (задача === null) { задачи.delete(id); continue; }
+      if (!задача || typeof задача !== "object" || Array.isArray(задача) ||
+          (задача.session_id != null && String(задача.session_id) !== id)) { задачи.delete(id); continue; }
+      if (!задачи.has(id) && String(задача.session_id) !== id) continue;
+      if (["Running","Exited"].includes(задача.status)) задачи.set(id,задача.status);
+      else if (Object.hasOwn(задача,"status")) задачи.delete(id);
     }
   }
   return [...задачи].slice(0, 5);
 }
 
-function строкиСвоегоОкна(вход) {
+export function строкиСвоегоОкна(вход) {
   let fd;
   try {
     let файл = вход.transcript_path;

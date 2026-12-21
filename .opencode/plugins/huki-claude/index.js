@@ -1285,9 +1285,13 @@ function строкиСообщения(папка, sid, м, доп = {}) {
     ];
     // Конец фоновой задачи — уведомлением в форме Claude (<task-notification>): по нему монтаж снимает задачу из «фоновых»
     // (obshchee.py); в форме OpenCode <shell id="sh_…" state="completed"> её не узнаёт ни один прибор линий.
-    const уведомление = /<shell id="([^"]+)"[^>]*state="(\w+)"/.exec(текст);
-    if (уведомление && idФона(уведомление[1])) {
-      const статус = { completed: "completed", error: "failed", killed: "killed", exited: "exited", stopped: "stopped" }[уведомление[2]] ?? "exited";
+    const meta=м.metadata;
+    const уведомление = м.type!=="synthetic" ? null :
+      meta?.source==="shell" && /^sh_[a-zA-Z0-9_-]+$/.test(meta.shellID) && (!meta.jobID || meta.jobID===meta.shellID)
+        ? ["",meta.shellID,["completed","exited"].includes(meta.state) && Number.isSafeInteger(meta.exit) && meta.exit!==0 ? "failed" : meta.state]
+        : meta==null ? /^<shell id="([^"]+)"[^>]*state="(\w+)"/.exec(текст) : null;
+    if (уведомление && idФона(уведомление[1]) && ["completed","failed","error","killed","exited","stopped","cancelled","canceled"].includes(уведомление[2])) {
+      const статус = { completed: "completed", failed: "failed", error: "failed", killed: "killed", exited: "exited", stopped: "stopped", cancelled:"stopped", canceled:"stopped" }[уведомление[2]] ?? "exited";
       записи.push({
         ...база,
         uuid: м.id + ":notif",
@@ -1335,7 +1339,9 @@ function строкиСообщения(папка, sid, м, доп = {}) {
         const ошибка = ч.state.status === "error";
         const текстРезультата = текстИз(ч.state.content);
         // Команда, ушедшая в фон, — со строкой Claude «Command running in background with ID: …»: по ней монтаж знает живые фоновые задачи
-        const фон = !ошибка && ч.name === "shell" && ввод?.background ? idФона(/shell ID:\s*(\S+?)[)\]\s]/.exec(текстРезультата)?.[1]) : "";
+        const фон = !ошибка && ч.name==="shell" && ч.state.metadata?.status==="running" && ч.state.metadata?.shellID
+          ? idФона(ч.state.metadata.shellID)
+          : !ошибка && ч.name==="shell" && ввод?.background ? idФона(/shell ID:\s*(\S+?)[)\]\s]/.exec(текстРезультата)?.[1]) : "";
         результаты.push({
           ...база,
           uuid: м.id + ":" + ч.id,
@@ -1601,6 +1607,7 @@ export default {
     const ЗАПОЛНЕНИЕ_ПОРОГА = new Map();
     const ЭПОХИ_ПОРОГА = new Map();
     const СЖАТИЯ_ПОРОГА = new Map();
+    let фонРаботы=null;
     let переходСмены = null;
     let нуженСтартПерехода = () => false;
     try {
@@ -1609,6 +1616,10 @@ export default {
       if (modulePath && existsSync(modulePath)) {
         const { роутерПереходаOpenCode } = await import(pathToFileURL(modulePath).href);
         переходСмены = роутерПереходаOpenCode(ctx, папка, { projectTrusted: !общаяКопия });
+        try{
+          const path=join(ядро.корень,"scripts/lib/background-work.mjs");
+          if(existsSync(path))фонРаботы=await import(pathToFileURL(path).href);
+        }catch{ /* The native shell owns delivery even without the display. */ }
         const {профильOpenCode}=await import(pathToFileURL(join(ядро.корень,"scripts/lib/perehod-opencode-profiles.mjs")).href);
         const {политикаПерехода}=await import(pathToFileURL(join(ядро.корень,"scripts/lib/perehod-policy.mjs")).href);
         const {папкаСостояния}=await import(pathToFileURL(join(ядро.корень,"scripts/lib/sostoyanie.mjs")).href);
@@ -1711,6 +1722,7 @@ export default {
       const путь = путьСтенограммы(sid);
       try {
         const м = сообщения ?? (await сообщенияОкна(sid));
+        try{фонРаботы?.opencode(папка,sid,м)}catch{ /* Never block the native event. */ }
         const last = [...м].reverse().find(row => row.type === "assistant" && row.tokens)?.tokens;
         if (last) ЗАПОЛНЕНИЕ_ПОРОГА.set(sid, (Number(last.input) || 0) + (Number(last.cache?.read) || 0) + (Number(last.cache?.write) || 0));
         const compact = [...м].reverse().find(row => row.type === "compaction" && row.status === "completed");
@@ -1928,6 +1940,7 @@ export default {
       const попыткаВхода = await переходСмены?.beginStart(sid, источник);
       const итоги = await выполнить("SessionStart", источник, { ...основаВхода(sid, "SessionStart", путь), source: источник });
       const контекст = итоги.map((р) => контекстОтвета(р)).filter(Boolean);
+      if(фонРаботы?.ocGuide && фонРаботы.project(папка))контекст.push(фонРаботы.ocGuide);
       if (безПаспорта()) {
         контекст.push(`Протокол смены. Рабочая папка ${JSON.stringify(папка)}. Перед правками прочти правила этой папки, например AGENTS.md. В длительной работе веди журнал своего чата ${рабочаяТочка(sid)}: цель владельца, проверенное сделанное, текущая проверка и следующий шаг. Если журнал уже есть, прочти его. Общий журнал проекта используй для явной передачи между чатами. Секреты в журнал не записывай и держи его вне git. Полный протокол с экзаменом доступен через штатный установщик профиля.`);
         if (источник === "compact" || источник === "resume") {
@@ -2286,6 +2299,9 @@ export default {
     // ── PostToolUse ────────────────────────────────────────────────────────────────────────────────────────
     await хук("tool", "execute.after", async (event) => {
       try {
+        if(фонРаботы && event.tool==="shell"){
+          try{фонРаботы.tool(папка,event.sessionID,event)}catch{}
+        }
         const запрет = РЕШЕНИЯ.get(event.id);
         РЕШЕНИЯ.delete(event.id);
         сКлючом("решения", async () => {
@@ -2398,6 +2414,7 @@ export default {
         // Stop идёт всегда, и при живой фоновой работе — как у Claude Code: фон отдаётся полем background_tasks, а приборы
         // линий его не читают. Прежний пропуск («хук придёт снова») оставлял ход без сверки — находка опровергателя 25.11.
         const авторитетныйФон = фонПереходаOpenCode(event.background,sid);
+        try{фонРаботы?.idle(папка,sid,авторитетныйФон)}catch{}
         const фоновые = авторитетныйФон ?? [];
         try { await переходСмены?.idle(sid, авторитетныйФон, false); }
         catch (error) { лог("переход-stop-учёт-сбой", { sid: хвост(sid), тип: String(error.name) }); }

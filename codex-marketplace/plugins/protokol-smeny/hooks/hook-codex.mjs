@@ -326,6 +326,18 @@ try {
         ...(ordinary.hookSpecificOutput?.additionalContext && transfer.hookSpecificOutput.additionalContext ?
           { additionalContext: ordinary.hookSpecificOutput.additionalContext + "\n" + transfer.hookSpecificOutput.additionalContext } : {}) } } : {}) };
   }
+  if(!input.agent_id && !process.exitCode && result?.continue!==false && !запретПрибора(result) &&
+      input.cwd && isAbsolute(input.cwd)){
+    try {
+      const tasks=await import("../scripts/lib/background-work.mjs");
+      const {строкиСвоегоОкна}=await import("./codex-huk.mjs");
+      result=tasks.codex(input,result,()=>tasks.readTurn(строкиСвоегоОкна(input),input.turn_id));
+      if(input.hook_event_name==="PreToolUse" && !input.передачаКонтекста && tasks.project(input.cwd)) {
+        const {arm}=await import("../scripts/lib/background-watch.mjs");
+        arm(input);
+      }
+    } catch { /* Optional display cannot override entry, release or transition gates. */ }
+  }
   process.stdout.write(JSON.stringify(result));
 } catch (error) {
   process.stderr.write("Протокол Codex: " + безНевидимых(error.message) + "\n");
