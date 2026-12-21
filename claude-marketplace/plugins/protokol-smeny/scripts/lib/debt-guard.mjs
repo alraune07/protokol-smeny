@@ -122,9 +122,20 @@ function audit({project,registers,previous,panel,sources,decisions=[],initial=fa
     if(covered.size!==(entries??[]).length)issue('duplicate-line',{name});
     for(const [idx,raw] of docs.get(name).lines.entries()){
       const line=idx+1;
-      const markers=raw.match(/\[\s*(?:[xх~✓✔+-]\s*)?\]/giu)??[];
+      // GFM 5.3: [] in prose is not a task marker. Keep malformed
+      // list starts and adjacent ticket identifiers visible to the audit.
+      const syntax=raw.replace(/\[\](?!\s*(?:[*_~`🟠✅⚪🔴🟡🟢❔⏳]\s*)*[\p{L}]+-?\d)/gu,'');
+      const scan=/^\s*Правила:\s/iu.test(raw)
+        ?syntax.replace(/`- \[[ x]\] (?:[🟠🟡] [\p{L}]+-N …|… \(улика: коммит или №\))`/gu,'')
+        :syntax;
+      const markers=scan.match(/\[\s*(?:[xх~✓✔+-]\s*)?\]/giu)??[];
+      const multiple=(raw.match(/\(\s*улика\s*:/giu)??[]).length>1;
+      const historical=multiple&&entries?.find(r=>r.line===line&&r.closed&&!r.proof);
+      const ref=historical&&JSON.stringify([name,historical.key]);
+      const unchanged=ref&&priorRows.get(ref)?.fingerprint===rows.get(ref)?.fingerprint;
+      if(unchanged)issue('review-evidence',{name,line});
       if(markers.length>1||(markers.length&&!item.test(raw))||
-         (raw.match(/\(\s*улика\s*:/giu)??[]).length>1||
+         (multiple&&!unchanged)||
          (item.test(raw)&&/\[[^\]\n]*\]\s*[*_~\x60\s]*[\p{L}]+-?\d/iu.test(raw.slice(raw.match(item)[0].length)))||
          (item.test(raw)&&/\[[^\]]{0,3}\]\s*(?:[🟠✅⚪🔴🟡🟢❔⏳]\s*)*[\p{L}]+-?\d/iu.test(raw.slice(raw.match(item)[0].length))))
         issue('ambiguous-entry',{name,line});
