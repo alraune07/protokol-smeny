@@ -46,6 +46,7 @@ async function run(){
  function observe(){
   if(stopped)return;
   try{
+   if(project(cwd)!==p)return close();
    const log=own({...input,transcript_path:first.путь});
    if(!log)return close();
    const lines=readTurn(log,turn);
@@ -76,7 +77,7 @@ async function run(){
   });
   watch.on('error',close);
   const started=Date.now();
-  guard=setInterval(()=>{if(Date.now()-last>7200000||Date.now()-started>43200000)close()},60000);
+  guard=setInterval(()=>{if(project(cwd)!==p||Date.now()-last>7200000||Date.now()-started>43200000)close()},60000);
   observe();
  }catch{close()}
 }

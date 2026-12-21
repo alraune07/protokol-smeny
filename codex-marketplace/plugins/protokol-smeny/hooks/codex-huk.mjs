@@ -66,7 +66,7 @@ export function остатокСрока(дедлайн) {
 
 /** Только сведения хоста. Вывод команды и слова пользователя/модели не описывают жизненный цикл процесса. */
 export function фонИзСобытийCodex(строки, сессия, ход) {
-  const задачи = new Map();
+  const задачи = new Map(), прежние = new Set();
   let этотХод = false;
   for (const строка of строки) {
     if (!строка.includes('"world_state"') && !строка.includes('"turn_context"') && !строка.includes('"event_msg"')) continue;
@@ -80,16 +80,25 @@ export function фонИзСобытийCodex(строки, сессия, ход
       if (!свой) задачи.clear();
       этотХод = свой;
     }
+    if (этотХод && r.type==="event_msg" && p?.type==="item_completed" && p.item?.type==="CommandExecution" && Number.isSafeInteger(p.item.exit_code)) {
+      прежние.add(String(p.item.process_id)); задачи.delete(String(p.item.process_id));
+    }
     if (!этотХод || r?.type !== "world_state" || typeof p?.full !== "boolean") continue;
-    if (p.full) задачи.clear();
     const список = p.state?.command_sessions?.sessions;
-    if (!список || typeof список !== "object" || Array.isArray(список)) continue;
+    if (!список || typeof список !== "object" || Array.isArray(список)) {
+      if(p.full || список===null || p.state?.command_sessions===null) задачи.clear();
+      continue;
+    }
+    if(p.full){
+      for(const id of Object.keys(список))if(!задачи.has(id))прежние.add(id);
+      for(const id of задачи.keys())if(String(список[id]?.session_id)!==id)задачи.delete(id);
+    }
     for (const [id, задача] of Object.entries(список)) {
-      if (!/^[1-9]\d{0,14}$/.test(id) || p.full) continue;
+      if (!/^[1-9]\d{0,14}$/.test(id) || прежние.has(id)) continue;
       if (задача === null) { задачи.delete(id); continue; }
       if (!задача || typeof задача !== "object" || Array.isArray(задача) ||
           (задача.session_id != null && String(задача.session_id) !== id)) { задачи.delete(id); continue; }
-      if (!задачи.has(id) && String(задача.session_id) !== id) continue;
+      if (!задачи.has(id) && (String(задача.session_id) !== id || задача.status!=="Running")) continue;
       if (["Running","Exited"].includes(задача.status)) задачи.set(id,задача.status);
       else if (Object.hasOwn(задача,"status")) задачи.delete(id);
     }

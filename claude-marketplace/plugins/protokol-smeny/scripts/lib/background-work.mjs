@@ -66,10 +66,13 @@ export function publish(p,client,sid,events){
    if(!(client==='Codex'?cxid(e.id):ocid(e.id))||!Object.hasOwn(status,e.state))continue;
    const key=sha([client,p,sid,e.id].join('/'));
    const file=join(dir,key);
-   if(e.state!=='run'&&!fs.existsSync(file+'.run'))continue;
+   // Keep early terminal records. They become visible only with the matching launch.
+   if(e.untracked&&!fs.existsSync(file+'.run'))continue;
+   const at=e.at??Date.now();
+   if(!Number.isSafeInteger(at)||at<Date.now()-MAX||at>Date.now()+5000)continue;
    const state=finalStates.has(e.state)?'done':e.state;
    if(fs.existsSync(file+'.'+state))continue;
-   write(file+'.'+state,{client,number:String(e.id).slice(-12),kind:labels[e.kind]?e.kind:0,state:e.state,at:Date.now()});
+   write(file+'.'+state,{client,number:String(e.id).slice(-12),kind:labels[e.kind]?e.kind:0,state:e.state,at});
  }
 }
 export function list(cwd){
@@ -118,7 +121,7 @@ export function readTurn(source,turn){
       let row;try{row=JSON.parse(line)}catch{return []}
       return row.payload?.turn_id===turn?[line,...keep.reverse()]:[];
      }
-     if(prefix.includes('"world_state"')||/CommandExecution|turn_cancelled|turn_aborted|task_complete/.test(line))keep.push(line);
+     if(prefix.includes('"world_state"')||/CommandExecution|turn_cancelled|turn_aborted|task_complete|token_count|error/.test(line))keep.push(line);
     }
     end=j;
    }
@@ -128,20 +131,23 @@ export function readTurn(source,turn){
  }finally{fs.closeSync(fd)}
 }
 export function nativeJobs(lines,sid,turn){
- const jobs=new Map(),closed=new Set(),events=[];let active=false,stop=false;
+ const jobs=new Map(),closed=new Set(),inherited=new Set(),started=new Set(),events=[];let active=false,stop=false;
  for(const line of lines??[]){
   if(!/^.{0,100}"type":"(?:turn_context|event_msg|world_state|compacted)"/.test(line))continue;
   let row;try{row=JSON.parse(line)}catch{continue}
   const p=row.payload??{};
   if(row.type==='turn_context'||row.type==='event_msg'&&p.turn_id&&p.thread_id){
    active=p.turn_id===turn&&(!p.thread_id||p.thread_id===sid);
-   if(!active){jobs.clear();events.length=0;closed.clear()}
+   if(!active){jobs.clear();events.length=0;closed.clear();started.clear()}
   }
   if(!active||p.thread_id&&p.thread_id!==sid||p.turn_id&&p.turn_id!==turn)continue;
-  if(row.type==='event_msg'&&['turn_aborted','turn_cancelled'].includes(p.type)){stop=true;for(const id of jobs.keys())events.push({id,state:'unknown'});jobs.clear();break}
+  const exhausted=p.type==='error'&&/limit|quota|budget.*exhaust|credit.*exhaust/i.test(JSON.stringify(p.codex_error_info??p.code??p.error?.code??p.message??"")) ||
+    p.type==='token_count'&&[p.rate_limits?.primary,p.rate_limits?.secondary].some(v=>typeof v?.used_percent==="number"&&v.used_percent>=100);
+  if(row.type==='event_msg'&&(exhausted||['turn_aborted','turn_cancelled'].includes(p.type))){stop=true;for(const id of jobs.keys())events.push({id,state:'unknown'});jobs.clear();break}
   if(row.type==='world_state'&&typeof p.full==='boolean'){
    const group=p.state?.command_sessions;
    if(p.full){
+    for(const id of Object.keys(group?.sessions??{}))if(!jobs.has(id))inherited.add(id);
     for(const id of jobs.keys()){
      const v=group?.sessions?.[id];
      if(String(v?.session_id)!==id||!['Running','Exited'].includes(v.status)){
@@ -155,11 +161,11 @@ export function nativeJobs(lines,sid,turn){
     jobs.clear();continue;
    }
    for(const [id,v] of Object.entries(group?.sessions??{})){
-    if(!cxid(id)||closed.has(id))continue;
+    if(!cxid(id)||closed.has(id)||inherited.has(id))continue;
     if(v===null){if(jobs.has(id))events.push({id,state:jobs.get(id)==='exit'?'exit':'unknown'});jobs.delete(id);continue}
     if(!v||typeof v!=='object'||Array.isArray(v)||v.session_id!=null&&String(v.session_id)!==id){if(jobs.has(id))events.push({id,state:'unknown'});jobs.delete(id);continue}
-    if(!jobs.has(id)&&String(v.session_id)!==id)continue;
-    if(v.status==='Running'){jobs.set(id,'run');events.push({id,state:'run'})}
+    if(!jobs.has(id)&&(String(v.session_id)!==id||v.status!=='Running'))continue;
+    if(v.status==='Running'){jobs.set(id,'run');started.add(id);events.push({id,state:'run',at:row.timestamp?Date.parse(row.timestamp):undefined})}
     else if(v.status==='Exited'){jobs.set(id,'exit');events.push({id,state:'exit'})}
     else if('status' in v){if(jobs.has(id))events.push({id,state:'unknown'});jobs.delete(id)}
    }
@@ -168,7 +174,7 @@ export function nativeJobs(lines,sid,turn){
    const id=String(p.item.process_id);
    if(!Number.isSafeInteger(p.item.exit_code))continue;
    closed.add(id);jobs.delete(id);
-   events.push({id,state:resultCode(p.item.exit_code)});
+   events.push({id,state:resultCode(p.item.exit_code),untracked:!started.has(id)});
   }
  }
  return {jobs,events,stop};
@@ -213,14 +219,14 @@ export function ocEvents(messages,now=Date.now()){
    for(const t of m.content??[]){
     const id=shellID(t.state?.metadata),start=t.time?.created??m.time?.created;
     if(id&&t.type==='tool'&&t.name==='shell'&&t.state?.metadata?.status==='running'&&start>=now-MAX)
-      events.push({id,state:'run',kind:label(t.state.input?.command)});
+      events.push({id,state:'run',kind:label(t.state.input?.command),at:start});
    }
   }
-  const md=m.metadata,id=shellID(md);
-  if(m.type!=='synthetic'||md?.source!=='shell'||!id)continue;
-  if(['cancelled','canceled','killed','stopped'].includes(md.state))events.push({id,state:'cancel'});
-  else if(['failed','error'].includes(md.state))events.push({id,state:'error'});
-  else if(['completed','exited'].includes(md.state))events.push({id,state:resultCode(md.exit)});
+  const md=m.metadata,id=shellID(md),at=m.time?.created;
+  if(m.type!=='synthetic'||md?.source!=='shell'||!id||!Number.isSafeInteger(at)||at<now-MAX)continue;
+  if(['cancelled','canceled','killed','stopped'].includes(md.state))events.push({id,state:'cancel',at});
+  else if(['failed','error'].includes(md.state))events.push({id,state:'error',at});
+  else if(['completed','exited'].includes(md.state))events.push({id,state:resultCode(md.exit),at});
  }
  return events;
 }
