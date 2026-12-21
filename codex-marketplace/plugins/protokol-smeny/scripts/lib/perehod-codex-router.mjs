@@ -196,7 +196,7 @@ export async function переходDesktopCodex(input, { prepare = value => val
     return event === "PreToolUse" ? deny("Подлинная доставка полного поручения этому окну не подтверждена.") : null;
   if (incoming.length > 1) return event === "PreToolUse" ? deny("Неоднозначная связь нового окна: работа удержана до сверки.") : null;
   let equivalentFull=false;
-  let entryPlan, extra="";
+  let entryPlan, rejectBeforeEntry, extra="";
   if (incoming.length) {
     let source=incoming[0];
     const diagnostic=readPeer(input,source.sourceID);
@@ -213,7 +213,7 @@ export async function переходDesktopCodex(input, { prepare = value => val
         if (latest.phase!=="creating") break;
       }
     }
-    const rejectBeforeEntry=async message=>{
+    rejectBeforeEntry=async message=>{
       if(!["PreToolUse","Stop"].includes(event) || modeDenied || native.control?.collaboration_mode?.mode==="plan" || native.cancelled || native.limited ||
          source.mode!=="context" || source.phase!=="created" || typeof source.pendingAdmission!=="boolean" ||
          source.successorID!==native.id || !(native.createdAt>=source.exitAt)) return hold(message);

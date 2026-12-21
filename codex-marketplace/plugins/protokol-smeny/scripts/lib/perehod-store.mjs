@@ -36,7 +36,7 @@ export function хранилищеПереходов(root) {
       finally { closeSync(fd); }
       return true;
     },
-    async write(key, value, { expectedPhase, expectedCallID, expectedExitAt, expectedPending, ackFirstTool=false } = {}) {
+    async write(key, value, { expectedPhase, expectedCallID, expectedExitAt, expectedPending, ackFirstTool=false, returnUnclaimed=false } = {}) {
       const lock = file(key) + ".lock"; let fd;
       // Критическая секция целиком синхронна. Между процессами — wx, после аварии
       // занятый lock не даёт разрешения перезаписать состояние или создать окно заново.
@@ -49,6 +49,18 @@ export function хранилищеПереходов(root) {
         const path = file(key); let previous;
         try { previous = JSON.parse(readFileSync(path, "utf8")); }
         catch (error) { if (error.code !== "ENOENT") throw error; }
+        // The same exclusive update serializes first use and return. A
+        // successful first tool claim is terminal even for a stale caller.
+        if (returnUnclaimed) {
+          if(previous?.client!=="opencode" || previous.mode!=="context" || previous.key!==key ||
+             previous.sourceID!==value.sourceID || previous.successorID!==value.successorID ||
+             previous.exitAt!==expectedExitAt || !previous.successorID ||
+             !(["created","prompted"].includes(previous.phase) ||
+               (previous.phase==="entered" && previous.firstToolPending===true)))return previous;
+          const returned={...previous,phase:"returned",firstToolPending:false,reason:"source-changed-before-use"};
+          записатьСостояние(path,JSON.stringify(returned)+"\n");
+          return returned;
+        }
         if (ackFirstTool && previous?.phase==="entered" && previous.firstToolPending===true &&
             previous.client==="opencode" && previous.mode==="context" && previous.key===key &&
             previous.successorID===value.successorID && previous.exitAt===expectedExitAt) {

@@ -51,6 +51,11 @@ export function роутерПереходаOpenCode(ctx, directory, { projectTr
       return receipt?.transfer===record.knowledgeTransfer && !!прочестьКонтекст(cwd,record);
     } catch { return false; }
   }
+  async function returnUnused(record) {
+    const saved=await хранилищеПереходов(cwd).write(record.key,record,
+      {returnUnclaimed:true,expectedExitAt:record.exitAt});
+    return saved?.phase==="returned";
+  }
   async function entry(id,canDeliver=true) {
     if (!policy() || !valid(id)) return null;
     const info = await ctx.session.get({ sessionID: id });
@@ -61,7 +66,7 @@ export function роутерПереходаOpenCode(ctx, directory, { projectTr
     if(record.noPrompt || (record.mode==="context" && !canDeliver))return null;
     const proof = (await proofFor(id))?.entry;
     if(record.mode==="context"){
-      if(!await livePoint(record))return {action:"wait",notice:"Переход удержан. Источник остановлен, изменился или недоступен. Не продолжай прежнее дело. Сверь последние сообщения владельца."};
+      if(!await livePoint(record)){await returnUnused(record);return {action:"wait",notice:"Переход удержан. Источник остановлен, изменился или недоступен. Не продолжай прежнее дело. Сверь последние сообщения владельца."};}
     }else if(record.knowledgeTransfer){
       const sourceEpoch=load(record.sourceID);
       const source=await proofFor(record.sourceID,{successorID:id,expectedTransfer:record.knowledgeTransfer});
@@ -126,22 +131,28 @@ export function роутерПереходаOpenCode(ctx, directory, { projectTr
             if(!plan||plan.key!==tag.key||plan.cwd!==cwd||plan.sourceID!==tag.sourceID||plan.successorID!==id||
                plan.noPrompt||!["created","prompted","entered"].includes(plan.phase))return true;
             if(plan.mode==="context" && (plan.phase!=="entered"||plan.firstToolPending)){
-              if(!await livePoint(plan))return true;
+              if(!await livePoint(plan)){await returnUnused(plan);return true;}
               if(plan.phase==="entered"){
                 const saved=await store.write(tag.key,{...plan,firstToolPending:false},
                   {expectedPhase:"entered",expectedExitAt:plan.exitAt,ackFirstTool:true});
-                if(saved?.firstToolPending!==false)return true;
+                if(saved?.phase!=="entered"||saved.firstToolPending!==false)return true;
               }
             }
           }
         }catch{return true}
       }
       const dir=папкаСостояния(cwd);
-      return readdirSync(dir).filter(n=>/^perehod-[0-9a-f]{64}\.json$/.test(n)).some(n=>{
-        const plan=обычныйJSON(join(dir,n),16384);
-        return plan?.mode==="context" && plan.client==="opencode" && plan.cwd===cwd && plan.sourceID===id &&
-          n==="perehod-"+plan.key+".json" && ["creating","created","prompted","entered","failed"].includes(plan.phase) && !plan.notCreated && !(plan.phase==="failed"&&plan.noPrompt===true);
-      });
+      for(const name of readdirSync(dir).filter(n=>/^perehod-[0-9a-f]{64}\.json$/.test(n))){
+        const plan=обычныйJSON(join(dir,name),16384);
+        if(plan?.mode!=="context" || plan.client!=="opencode" || plan.cwd!==cwd || plan.sourceID!==id ||
+           name!=="perehod-"+plan.key+".json" || !["creating","created","prompted","entered","failed"].includes(plan.phase) ||
+           plan.notCreated || (plan.phase==="failed"&&plan.noPrompt===true))continue;
+        if(!sourceOnly && (plan.phase==="prompted" || (plan.phase==="created" && plan.noPrompt===false) ||
+            (plan.phase==="entered" && plan.firstToolPending===true)) &&
+            !await livePoint(plan) && await returnUnused(plan))continue;
+        return true;
+      }
+      return false;
     },
     protect(input){return профильOpenCode(cwd,{projectTrusted})&&пишетВСостояниеПерехода(input,cwd)?"Папку состояния автосмены пишут только её штатные приборы; квитанции и резервирование не являются заметками агента.":null;},
     async beginStart(id, reason) {
