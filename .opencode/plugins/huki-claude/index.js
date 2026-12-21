@@ -2414,8 +2414,12 @@ export default {
         // Stop идёт всегда, и при живой фоновой работе — как у Claude Code: фон отдаётся полем background_tasks, а приборы
         // линий его не читают. Прежний пропуск («хук придёт снова») оставлял ход без сверки — находка опровергателя 25.11.
         const авторитетныйФон = фонПереходаOpenCode(event.background,sid);
-        try{фонРаботы?.idle(папка,sid,авторитетныйФон)}catch{}
-        const фоновые = авторитетныйФон ?? [];
+        // A malformed neighbour makes the transfer unsafe. It does not hide a
+        // confirmed job of this session or identify any ownerless task.
+        const фоновые = Array.isArray(event.background) && /^ses_[A-Za-z0-9]{1,75}$/.test(sid)
+          ? event.background.filter(v=>v && typeof v==="object" && !Array.isArray(v) && v.sessionID===sid)
+          : [];
+        try{фонРаботы?.idle(папка,sid,фоновые)}catch{}
         try { await переходСмены?.idle(sid, авторитетныйФон, false); }
         catch (error) { лог("переход-stop-учёт-сбой", { sid: хвост(sid), тип: String(error.name) }); }
         const м = await сообщенияОкна(sid);
