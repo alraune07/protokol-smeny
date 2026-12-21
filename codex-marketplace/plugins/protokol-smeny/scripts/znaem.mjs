@@ -38,7 +38,12 @@ if (!запрос) {
   process.exit(2);
 }
 
-const { формы, слои } = искать(н.корень, н.настройки, запрос);
+const docs=new Map();
+let budget=8*1024*1024;
+const collect=process.argv.includes("--полностью")?null:(name,text)=>{
+ if(docs.size<300&&text.length<=budget&&!docs.has(name)){docs.set(name,{name,text});budget-=text.length;}
+};
+const { формы, слои } = искать(н.корень, н.настройки, запрос, collect);
 if (!формы.length) {
   console.log(`🔴 В запросе «${запрос}» нет слов от трёх знаков: искать нечего. Назови тему словами или кодом (например С-028).`);
   process.exit(2);
@@ -72,6 +77,13 @@ console.log(
     : "\n🔴 ОТРИЦАНИЕ ПОИСКА — НЕ ФАКТ. «Не нашлось» значит «по ЭТИМ словам не нашлось», а не «этого нет»: попробуй другие формы слов, код (С-028) и латиницу, посмотри сам предмет, прежде чем сказать владельцу «нет».",
 );
 if (!process.argv.includes("--полностью")) {
+ try {
+  const {fallback}=await import("./lib/znaem-fallback.mjs");
+  const shown=new Set(слои.flatMap(s=>s.совпадения.map(m=>m.файл+":"+m.номер)));
+  const extra=fallback(запрос,[...docs.values()]).filter(m=>docs.has(m.name)&&!shown.has(m.name+":"+m.line));
+  if(extra.length)console.log("Возможные источники · проверь по подлиннику");
+  for(const m of extra)console.log("  │ "+одноСтрока(m.name,200)+":"+m.line);
+ } catch { /* Optional second pass. */ }
  try {
   const {supplement}=await import("./lib/znaem-context.mjs");
   const original=слои.flatMap(s=>(s.совпадения||[]).map(m=>m.файл+":"+m.номер+" "+(m.заголовок||""))).join("\n");

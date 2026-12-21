@@ -1,4 +1,5 @@
 /** Единственная личная Codex-обвязка сопровождает настоящие nested Desktop tools. */
+import { судить as checkEntry } from "./zamok.mjs";
 import { createHash } from "node:crypto";
 import { передачаКонтекста, инструкцияКонтекста, сообщениеКонтекста, прочестьКонтекст } from "./perehod-konteksta.mjs";
 import { existsSync, readdirSync, realpathSync, readFileSync } from "node:fs";
@@ -450,6 +451,13 @@ export async function переходDesktopCodex(input, { prepare = value => val
         }
         return context(event,notice+extra);
       }
+    } else if (source.mode==="context" && event==="PreToolUse" && ["Bash","PowerShell","exec_command"].includes(tool)){
+      // The global project gate may not yet have received SessionStart.
+      // Apply the same rules even on a bare transport, including the cmd alias.
+      const cmd=input.tool_input?.command ?? input.tool_input?.cmd;
+      if(typeof cmd!=="string" || !cmd.trim())return deny("Для входа нужна команда чтения или экзамена.");
+      const reason=checkEntry({tool_name:tool==="Bash"?"Bash":"PowerShell",tool_input:{command:cmd}},cwd);
+      if(reason)return deny("До экзамена и чтения точки запрещена запись в проект. "+reason);
     } else if (source.mode==="context" && event==="PreToolUse" && /^(?:apply_patch|Edit|Write|MultiEdit|NotebookEdit|create_thread)$/.test(tool)){
       return deny("До своего экзамена и чтения точки предметные правки и создание окон запрещены.");
     } else if (source.mode==="context" && event==="Stop"){
@@ -488,6 +496,23 @@ export async function переходDesktopCodex(input, { prepare = value => val
   }
   const canTransfer = native.thresholdAt && !native.limited && !native.cancelled && !native.parentID &&
     native.control?.permission_mode !== "plan" && native.control?.collaboration_mode?.mode !== "plan";
+  // The checkpoint may be sealed only after the native queue drains. Give
+  // advance notice even when a watcher is still present or the list is unknown.
+  if (canTransfer && (!record || record.phase==="requested") &&
+      (!Array.isArray(native.background) || native.background.length) &&
+      (event==="PostToolUse" || (event==="Stop" && !input.stop_hook_active)) &&
+      инструкцияКонтекста(native,proof?.entry)) {
+    const ids=Array.isArray(native.background)?
+      native.background.slice(0,12).map(id=>/^\d{1,20}$/.test(String(id))?String(id):"?").join(", "):"неизвестно";
+    const hint="Порог памяти. Сначала заверши ожидание своих команд. Фон Codex — "+ids+
+      ". Новую работу не начинай. Сохрани в журнале номер внешней проверки для продолжения. "+
+      "Получи результаты, проверь зависшие оболочки по команде и времени. Не прерывай активную работу. "+
+      "Не создавай окно до отдельного сигнала после освобождения фона.";
+    if(event==="PostToolUse")return context(event,hint);
+    const once=createHash("sha256").update("drain:"+native.id+":"+native.epoch+":"+native.thresholdAt).digest("hex");
+    if(await store.reserve(once,{phase:"drain-request",sourceID:native.id}))return {decision:"block",reason:hint};
+    return null;
+  }
   if (canTransfer && (!proof?.receipt || proof.receipt.at < native.thresholdAt || record?.mode === "context")) {
     const receipt = передачаКонтекста(native, proof, { seal: !record && ["PostToolUse","Stop"].includes(event), plan:record });
     if (receipt) proof = { ...proof, receipt };

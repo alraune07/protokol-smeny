@@ -300,13 +300,16 @@ try {
     input = входыПрибора(input)[0];
     input.передачаКонтекста = контекстПередан(realpathSync.native(input.cwd),input.session_id);
   }
-  const ordinary = run(input);
+  const review = input.hook_event_name==="PreToolUse" ?
+    (await import("../scripts/lib/review-pair.mjs")).release(input) : null;
+  const ordinary = review || run(input);
   if(input.hook_event_name==="SessionStart" && !input.agent_id && !process.exitCode && ordinary && ordinary.continue!==false &&
       existsSync(join(input.cwd,".protokol/nastroyki.json"))) {
     try {
       const {guide}=await import("../scripts/lib/knowledge.mjs");
       const out=ordinary.hookSpecificOutput??={hookEventName:"SessionStart"};
-      out.additionalContext=[out.additionalContext,guide(input.cwd)].filter(Boolean).join("\n");
+      const {guide:acceptance}=await import("../scripts/lib/review-pair.mjs");
+      out.additionalContext=[out.additionalContext,guide(input.cwd),acceptance].filter(Boolean).join("\n");
     } catch { /* Optional, independent of entry. */ }
   }
   if(input.hook_event_name==="UserPromptSubmit" && !input.agent_id && !process.exitCode && ordinary && ordinary.continue!==false) {
