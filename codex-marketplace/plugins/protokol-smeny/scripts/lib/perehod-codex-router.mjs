@@ -213,7 +213,8 @@ export async function переходDesktopCodex(input, { prepare = value => val
     return event==="PreToolUse"?deny("Работа по передаче удержана. Сверь исходное окно."):null;
   }
   if(ticket?.phase==="entered" && !input.agent_id) {
-    if(event!=="PreToolUse")return null;
+    if(event==="Stop")return null;
+    if(isCreate)return event==="PreToolUse"?deny("Первый шаг получателя не может открывать новое окно."):null;
     const a=evidence(prepare({...input,session_id:ticket.sourceID,transcript_path:ticket.sourceTranscript}),
       {threshold,since:ticket.exitAt});
     const unchanged=a && a.id===ticket.sourceID && a.epoch===ticket.epoch && !a.cancelled && !a.limited &&
@@ -225,11 +226,15 @@ export async function переходDesktopCodex(input, { prepare = value => val
     let validPoint=false;
     if(unchanged)try{validPoint=!!сообщениеКонтекста(cwd,ticket)}catch{}
     if(!validPoint){
+      // A late PostToolUse alone is never permission to revive a sender.
+      if(event!=="PreToolUse")return context(event,"Проверь последние сообщения перед продолжением.");
       await giveBack(ticket);
       return deny("Источник изменился до первой команды. Остановись, не продолжай старое поручение.");
     }
     const ack=await store.write(ticket.key,ticket,{ackFirstTool:true,expectedExitAt:ticket.exitAt});
-    return ack?.phase==="entered" && ack.firstToolPending===false?null:deny("Не подтверждён первый шаг получателя.");
+    if(ack?.phase!=="entered" || ack.firstToolPending!==false)
+      return event==="PreToolUse"?deny("Не подтверждён первый шаг получателя."):null;
+    if(event==="PreToolUse")return null;
   }
   const incoming = records.filter(r => r.action==="create" && r.phase !== "entered" && r.cwd === cwd && native.delivery?.sourceID === r.sourceID && native.delivery.text === поручениеНовогоCodex(r));
   const declared = claimData(native.delivery?.text);
