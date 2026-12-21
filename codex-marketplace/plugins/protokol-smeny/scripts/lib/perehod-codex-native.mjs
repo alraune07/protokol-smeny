@@ -320,7 +320,7 @@ export function прочестьОкноПереходаCodex(input, { home = pr
             (settings.model_provider_id && settings.model_provider_id !== providerID)) { thresholdAt = 0; used = null; window = null; }
         if (Object.hasOwn(settings, "runtime_workspace_roots")) runtimeRoots = settings.runtime_workspace_roots;
         if (Object.hasOwn(settings, "model_provider_id")) providerID = settings.model_provider_id;
-        const fields = ["model", "approval_policy", "approvals_reviewer", "permission_profile", "active_permission_profile", "collaboration_mode"];
+        const fields = ["model", "approval_policy", "approvals_reviewer", "permission_profile", "active_permission_profile", "collaboration_mode", "sandbox_policy", "file_system_sandbox_policy", "permission_mode"];
         control = { ...control, ...Object.fromEntries(fields.filter(key => Object.hasOwn(settings, key)).map(key => [key, settings[key]])),
           ...(Object.hasOwn(settings, "reasoning_effort") ? { effort: settings.reasoning_effort } : {}) };
       }
@@ -400,7 +400,7 @@ export function прочестьОкноПереходаCodex(input, { home = pr
         lastWriteAt = at;
       }
       if (row.type === "event_msg" && p.type === "item_completed" && p.item?.type === "CommandExecution")
-        lastCommand = { at, command: p.item.command, success: p.item.status === "completed" && p.item.exit_code === 0 };
+        lastCommand = { at, id:p.item.id, command: p.item.command, success: p.item.status === "completed" && p.item.exit_code === 0 };
       if (row.type === "event_msg" && p.type === "token_count") {
         if (p.rate_limits && [p.rate_limits.primary, p.rate_limits.secondary].some(x => typeof x?.used_percent === "number"))
           limited = [p.rate_limits.primary, p.rate_limits.secondary].some(x => x?.used_percent >= 100);

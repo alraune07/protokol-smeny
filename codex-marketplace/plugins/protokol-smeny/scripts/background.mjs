@@ -1,3 +1,5 @@
+import { включитьЧистыйВывод } from "./lib/chistka.mjs";
+включитьЧистыйВывод();
 import {list} from './lib/background-work.mjs';
 try{
  const rows=list(process.cwd());

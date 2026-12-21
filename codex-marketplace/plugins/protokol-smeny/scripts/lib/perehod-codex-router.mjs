@@ -1,6 +1,6 @@
 /** Единственная личная Codex-обвязка сопровождает настоящие nested Desktop tools. */
 import { createHash } from "node:crypto";
-import { передачаКонтекста, инструкцияКонтекста, сообщениеКонтекста } from "./perehod-konteksta.mjs";
+import { передачаКонтекста, инструкцияКонтекста, сообщениеКонтекста, прочестьКонтекст } from "./perehod-konteksta.mjs";
 import { existsSync, readdirSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { обычныйJSON } from "./perehod-portable.mjs";
@@ -17,23 +17,28 @@ import { отпечатокПравCodex, amendmentDigest } from "./perehod-code
 // A named preset alone is insufficient. Compare all fields, including the
 // writable roots and the restrictions on project metadata, to the native preset.
 function verifiedWorkspace(from, to) {
-  const prior = from.control, c = to.control;
-  if (!prior || !c || from.cwd!==to.cwd || !isDeepStrictEqual(from.runtimeWorkspaceRoots,[from.cwd]) ||
-      !isDeepStrictEqual(to.runtimeWorkspaceRoots,[to.cwd])) return false;
-  const full = {permission_profile:{type:"disabled"},sandbox_policy:{type:"danger-full-access"},
-    approval_policy:"never",approvals_reviewer:"user"};
+  const c=to.control;
+  if(!c||from.cwd!==to.cwd||!uuid(to.id)||from.id===to.id||!sameFullWorkspace(from,from,true))return false;
   const fingerprint=(v,s)=>отпечатокПравCodex(v,s.id,{runtime_workspace_roots:s.runtimeWorkspaceRoots});
-  if (fingerprint(full,from)!==from.permissionsFingerprint || fingerprint(prior,from)!==from.permissionsFingerprint) return false;
-  const visual = c.sandbox_policy?.writable_roots?.[0];
-  const base = join(homedir(),".codex","visualizations");
-  if (typeof visual!=="string" || !visual.startsWith(base+"\\") ||
-      !/^\d{4}\\\d{2}\\\d{2}\\[a-f0-9-]{36}$/i.test(visual.slice(base.length+1)) || !visual.endsWith("\\"+to.id)) return false;
+  const visual=c.sandbox_policy?.writable_roots?.[0];
+  const base=join(homedir(),".codex","visualizations");
+  if(typeof visual!=="string"||!visual.startsWith(base+"\\")||
+     !/^\d{4}\\\d{2}\\\d{2}\\[a-f0-9-]{36}$/i.test(visual.slice(base.length+1))||!visual.endsWith("\\"+to.id))return false;
+  if (!["user","auto_review"].includes(c.approvals_reviewer))return false;
+  // Only the old one-root desktop preset and the dated per-session directory.
+  const legacy=isDeepStrictEqual(from.runtimeWorkspaceRoots,[from.cwd]) &&
+    isDeepStrictEqual(to.runtimeWorkspaceRoots,[to.cwd]) && c.approvals_reviewer==="auto_review";
+  if(!legacy){
+    if(!ownDisplay(to,visual) ||
+       !(isDeepStrictEqual(to.runtimeWorkspaceRoots,[to.cwd])||
+         isDeepStrictEqual(to.runtimeWorkspaceRoots,[to.cwd,visual])))return false;
+  }
   const special=(kind,access)=>({path:{type:"special",value:{kind}},access});
   const write=path=>({path:{type:"path",path},access:"write"});
   const entries=[special("root","read"),write(to.cwd),write(visual),special("slash_tmp","write"),special("tmpdir","write"),
     ...[".git",".agents",".codex",".aws"].flatMap(name=>[to.cwd,visual].map(dir=>({
       path:{type:"path",path:join(dir,name)},access:"read",missing_path_behavior:"skip"})))];
-  const expected={active_permission_profile:{id:":workspace"},approval_policy:"on-request",approvals_reviewer:"auto_review",
+  const expected={active_permission_profile:{id:":workspace"},approval_policy:"on-request",approvals_reviewer:c.approvals_reviewer,
     permission_profile:{type:"managed",file_system:{type:"restricted",entries},network:"restricted"},
     sandbox_policy:{type:"workspace-write",writable_roots:[visual],network_access:false,
       exclude_tmpdir_env_var:false,exclude_slash_tmp:false},file_system_sandbox_policy:{kind:"restricted",entries}};
@@ -43,6 +48,15 @@ function verifiedWorkspace(from, to) {
 // Desktop may register a window's own visualization directory after startup.
 // Accept only two exact full-access presets and the single project root with
 // or without its own dated display folder. Never override native permissions.
+function ownDisplay(s,path){
+  if(typeof path!=="string"||!Number.isSafeInteger(s.createdAt))return false;
+  const dt=new Date(s.createdAt);
+  if(!Number.isFinite(dt.valueOf()))return false;
+  // Desktop has used both calendar dates at the UTC/local day boundary.
+  return [[dt.getFullYear(),dt.getMonth()+1,dt.getDate()],
+          [dt.getUTCFullYear(),dt.getUTCMonth()+1,dt.getUTCDate()]].some(parts=>
+    path===join(homedir(),".codex","visualizations",...parts.map(n=>String(n).padStart(2,"0")),s.id));
+}
 function sameFullWorkspace(from, to, sameID=false) {
   if (process.platform !== "win32" || from.cwd !== to.cwd || (from.id === to.id)!==sameID) return false;
   const full = {permission_profile:{type:"disabled"},sandbox_policy:{type:"danger-full-access"},
@@ -52,12 +66,7 @@ function sameFullWorkspace(from, to, sameID=false) {
     if (!uuid(s.id) || !c || !Array.isArray(roots) || roots[0] !== s.cwd ||
         ![1,2].includes(roots.length) || c.file_system_sandbox_policy != null ||
         !Object.keys(full).every(k=>(k==="active_permission_profile" && c[k]==null) || isDeepStrictEqual(c[k],full[k]))) return false;
-    if (roots.length === 2) {
-      const dt = new Date(s.createdAt);
-      if (!Number.isSafeInteger(s.createdAt) || !Number.isFinite(dt.valueOf())) return false;
-      const date = [dt.getFullYear(),dt.getMonth()+1,dt.getDate()].map(n=>String(n).padStart(2,"0"));
-      if (roots[1] !== join(homedir(),".codex","visualizations",...date,s.id)) return false;
-    }
+    if(roots.length===2&&!ownDisplay(s,roots[1]))return false;
     const meta={runtime_workspace_roots:roots};
     return отпечатокПравCodex(full,s.id,meta) === s.permissionsFingerprint &&
            отпечатокПравCodex(c,s.id,meta) === s.permissionsFingerprint;
@@ -75,6 +84,33 @@ function readPeer(input,id) {
   return uuid(id) && /^(?:mcp__codex_app(?:__|\.)|codex_app\.)read_thread$/.test(input.tool_name) && input.tool_input?.threadId===id &&
     (input.tool_input.hostId??"local")==="local";
 }
+// No time-based retry of create. Reclaim a known, unused receiver only
+// after a native read of that exact local peer confirms that it is idle.
+function idlePeer(input,ticket,cwd) {
+  if(!readPeer(input,ticket.successorID) || input.tool_response?.isError ||
+     input.agent_id || input.permission_mode==="plan" || input.continue===false) return false;
+  try {
+    const raw=input.tool_response;
+    const data=raw.content?JSON.parse(raw.content[0].text):raw;
+    const peer=data.thread,latest=data.turns?.[0];
+    return peer?.id===ticket.successorID && peer.hostId==="local" && peer.kind==="codex" &&
+      realpathSync.native(peer.cwd)===cwd && peer.status?.type==="idle" &&
+      Array.isArray(data.turns) && input.tool_input?.includeTurns!==false &&
+      !input.tool_input?.cursor && !input.tool_input?.itemCursor &&
+      (latest ? ["completed","failed","interrupted"].includes(latest.status) :
+        data.page?.hasMore===false && Date.now()-ticket.createdAtVerified>=30000);
+  }catch{return false}
+}
+function readCommand(cwd,ticket){
+  const file=прочестьКонтекст(cwd,ticket);
+  if(!file || /[\r\n]/.test(file))return null;
+  return process.platform==="win32"
+    ? "Get-Content -LiteralPath '"+file.replaceAll("'","''")+"' -Raw -Encoding utf8"
+    : "cat -- '"+file.replaceAll("'","'\\''")+"'";
+}
+function readHint(command){
+  return "До первой рабочей команды прочти точку целиком отдельным вызовом оболочки. Задай достаточный лимит вывода. Только эта команда без добавлений:\n"+command;
+}
 function reviewed(response,id,changes) {
   if (!response || response.isError) return false;
   try {
@@ -88,7 +124,7 @@ function reviewed(response,id,changes) {
 
 const context = (event, text) => ({ hookSpecificOutput: { hookEventName: event, additionalContext: text } });
 const deny = text => ({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: text } });
-const name = input => String(input.tool_name ?? "").replace(/^mcp__codex_app[._]+/, "");
+const name = input => String(input.tool_name ?? "").replace(/^(?:mcp__codex_app(?:__|\.)|codex_app\.)/, "");
 const uuid = id => typeof id === "string" && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id);
 const attempt = r => r.phase === "creating" && typeof r.callID === "string" && /^[a-f0-9]{64}$/.test(r.key ?? "") && !r.action;
 const claimData = text => typeof text === "string" ? /^Переход смены Codex\. Источник: ([a-f0-9-]{36}); ключ перехода: ([a-f0-9]{64})\./i.exec(text) : null;
@@ -150,12 +186,18 @@ export async function переходDesktopCodex(input, { prepare = value => val
   const outgoing=records.find(r=>r.mode==="context" && r.sourceID===input.session_id &&
     r.cwd===cwd && ["creating","created","entered"].includes(r.phase) && r.action);
   if (event==="PreToolUse" && outgoing) {
-    if (outgoing.phase==="created" && readPeer(input,outgoing.successorID)) return null;
+    if ((outgoing.phase==="created" || outgoing.firstToolPending===true) && readPeer(input,outgoing.successorID)) return null;
     return deny(outgoing.phase==="entered" ? "Вход подтверждён. Работу продолжает получатель." :
       outgoing.phase==="created" ? "Вход ещё не подтверждён. Разрешена диагностика через read_thread окна "+outgoing.successorID+". Повторное создание запрещено." :
       "Результат создания ещё неизвестен. Не повторяй вызов.");
   }
 
+  if(event==="PostToolUse" && outgoing && authorization &&
+     (outgoing.phase==="created" || outgoing.firstToolPending===true) && idlePeer(input,outgoing,cwd)){
+    const saved=await storeFor(cwd).write(outgoing.key,{...outgoing,autoResume:false},
+      {returnUnclaimed:true,expectedExitAt:outgoing.exitAt});
+    if(saved?.phase==="returned")return context(event,"Получатель не приступил. Работа осталась здесь. Сверь актуальное поручение, остановку и лимиты. Другое окно не создавай.");
+  }
   const bound = records.some(r => r.action === "create" && r.phase !== "entered" && r.successorID === input.session_id);
   const activeAttempts = records.filter(r => attempt(r) &&
     !records.some(done => done.key === r.key && done.sourceID === r.sourceID &&
@@ -178,7 +220,7 @@ export async function переходDesktopCodex(input, { prepare = value => val
   // Уже начатый побочный эффект надо учесть даже после выключения policy/отмены: иначе B останется неизвестным.
   if (event === "PostToolUse" && isCreate && record?.phase === "creating" && !input.agent_id) {
     const result = await завершитьСозданиеDesktop(record, input.tool_response, input.tool_use_id, storeFor(cwd), { cancelled });
-    return context(event, result.action === "verify-entry" ? "Создано окно " + result.successorID + ". Создание не повторять; его собственный полный вход проверяется отдельно. Пока нет entered, передача не завершена. Проверь read_thread получателя. Старый чат сохрани, не меняй проект." :
+    return context(event, result.action === "verify-entry" ? "Создано окно " + result.successorID + ". Создание не повторять; его собственный полный вход проверяется отдельно. Дождись результата через read_thread получателя с turnLimit 1. Если в нём нет событий, через 30 секунд проверь его ещё раз. Не вызывай модель по таймеру. До его экзамена и первого рабочего действия не сообщай об успешной передаче. Не отправляй ему повторный запрос. Старый чат сохрани, не меняй проект." :
       result.action === "done" ? "Собственный полный вход окна " + result.successorID + " подтверждён. Этот ход заверши, старый чат сохрани." :
         "Результат перехода: " + result.reason + ". Не повторяй создание.");
   }
@@ -213,8 +255,23 @@ export async function переходDesktopCodex(input, { prepare = value => val
     return event==="PreToolUse"?deny("Работа по передаче удержана. Сверь исходное окно."):null;
   }
   if(ticket?.phase==="entered" && !input.agent_id) {
+    // Desktop may have updated or restarted after B's exam. An old admission
+    // must not certify a different recipient or a different permission set.
+    const changed=native.cwd!==ticket.cwd || native.parentID ||
+      native.model?.id!==ticket.model.id || native.model?.providerID!==ticket.model.providerID ||
+      native.agent!==ticket.agent || native.effort!==ticket.effort ||
+      native.permissionsFingerprint!==ticket.successorPermissionsFingerprint ||
+      !Number.isSafeInteger(native.epochAt) || native.epochAt>ticket.enteredAt;
+    if(changed){
+      await giveBack(ticket);
+      return event==="PreToolUse"?deny("После входа изменились настройки или началась новая смена. Работа возвращена источнику. Не создавай окно повторно."):null;
+    }
     // Only the next PreToolUse can claim the work. A result may arrive
     // here after admission for a request made before the exam.
+    if(event==="Stop" && ticket.requiresRead) {
+      await giveBack(ticket);
+      return null;
+    }
     if(event!=="PreToolUse")return null;
     if(isCreate)return deny("Первый шаг получателя не может открывать новое окно.");
     const a=evidence(prepare({...input,session_id:ticket.sourceID,transcript_path:ticket.sourceTranscript}),
@@ -230,6 +287,22 @@ export async function переходDesktopCodex(input, { prepare = value => val
     if(!validPoint){
       await giveBack(ticket);
       return deny("Источник изменился до первой команды. Остановись, не продолжай старое поручение.");
+    }
+    if(ticket.requiresRead){
+      const command=readCommand(cwd,ticket);
+      if(!command){await giveBack(ticket);return deny("Точка недоступна. Работа возвращена источнику.");}
+      const exact=["Bash","PowerShell","exec_command"].includes(input.tool_name) &&
+        (input.tool_input?.command??input.tool_input?.cmd)===command;
+      if(exact){
+        if(!input.tool_use_id||typeof input.tool_use_id!=="string"||input.tool_use_id.length>200)
+          return deny("Нет идентификатора команды чтения.");
+        const locked=await store.write(ticket.key,{...ticket,readCall:input.tool_use_id},
+          {recordRead:true,expectedExitAt:ticket.exitAt});
+        return locked?.phase==="entered" && locked.firstToolPending===true && locked.readCall===input.tool_use_id
+          ? null:deny("Состояние передачи изменилось. Не продолжай.");
+      }
+      if(!ticket.readCall || native.lastCommand?.id!==ticket.readCall || !native.lastCommand.success ||
+         native.lastCommand.at<ticket.enteredAt)return deny(readHint(command));
     }
     const ack=await store.write(ticket.key,ticket,{ackFirstTool:true,expectedExitAt:ticket.exitAt});
     return ack?.phase==="entered" && ack.firstToolPending===false?null:deny("Не подтверждён первый шаг получателя.");
@@ -330,13 +403,19 @@ export async function переходDesktopCodex(input, { prepare = value => val
   // Новый агент удостоверяет свой вход штатным reader, а не строкой из prompt.
   for (const source of incoming.filter(r => r.successorID === native.id && r.phase === "created")) {
     const target = { ...native, transfer: { key: source.key, sourceID: source.sourceID } };
-    const accepted = принятьВход(entryPlan, target, proof?.entry, native.id);
+    const freshExam=Number.isSafeInteger(native.epochAt) && proof?.entry?.at>=native.epochAt;
+    const accepted = принятьВход(entryPlan, target, freshExam?proof.entry:null, native.id);
     if (accepted.action === "done") {
       if(source.mode==="context" && event==="Stop" && input.stop_hook_active)return rejectBeforeEntry("Завершение без доставки.");
       let notice=null;
       try{if(source.mode==="context")notice=сообщениеКонтекста(cwd,source)}
       catch{return rejectBeforeEntry("Точка изменилась во время входа.")}
-      const saved = await store.write(source.key, { ...source, ...accepted, enteredAt:proof.entry.at,pendingAdmission:false,reviewedThrough,firstToolPending:!!notice,
+      if(notice){
+        const command=readCommand(cwd,source);
+        if(!command)return rejectBeforeEntry("Путь к точке недоступен.");
+        extra+="\n"+readHint(command);
+      }
+      const saved = await store.write(source.key, { ...source, ...accepted, enteredAt:proof.entry.at,pendingAdmission:false,reviewedThrough,firstToolPending:!!notice,requiresRead:!!notice,
         successorPermissionsFingerprint:native.permissionsFingerprint, restrictedFallback:source.permissionsFingerprint!==native.permissionsFingerprint && !equivalentFull, ownVisualRootDifference:equivalentFull },
         {expectedPhase:"created",expectedCallID:source.callID,expectedExitAt:source.exitAt});
       if (saved?.phase!=="entered" || saved.successorID!==native.id)

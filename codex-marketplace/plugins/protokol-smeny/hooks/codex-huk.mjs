@@ -98,7 +98,7 @@ export function фонИзСобытийCodex(строки, сессия, ход
       if (задача === null) { задачи.delete(id); continue; }
       if (!задача || typeof задача !== "object" || Array.isArray(задача) ||
           (задача.session_id != null && String(задача.session_id) !== id)) { задачи.delete(id); continue; }
-      if (!задачи.has(id) && (String(задача.session_id) !== id || задача.status!=="Running")) continue;
+      if (!задачи.has(id) && String(задача.session_id) !== id) continue;
       if (["Running","Exited"].includes(задача.status)) задачи.set(id,задача.status);
       else if (Object.hasOwn(задача,"status")) задачи.delete(id);
     }
