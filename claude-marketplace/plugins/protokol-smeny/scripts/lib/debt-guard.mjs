@@ -124,7 +124,12 @@ function audit({project,registers,previous,panel,sources,decisions=[],initial=fa
       const line=idx+1;
       // GFM 5.3: [] in prose is not a task marker. Keep malformed
       // list starts and adjacent ticket identifiers visible to the audit.
-      const syntax=raw.replace(/\[\](?!\s*(?:[*_~`🟠✅⚪🔴🟡🟢❔⏳]\s*)*[\p{L}]+-?\d)/gu,'');
+      const syntax=raw.replace(/\[\](?!\s*(?:[*_~`🟠✅⚪🔴🟡🟢❔⏳]\s*)*[\p{L}]+-?\d)/gu,(token,index)=>{
+        const left=raw.slice(0,index).trimEnd();
+        if(!left||/(?:[-+*•]|\d+[.)])$/u.test(left))return token;
+        if(/[=:,(`«]$/u.test(left)||/[\p{L}\d_]$/u.test(raw[index-1]))return '';
+        return covered.has(line)&&/`[^`]*$/u.test(left)&&/^[^`]*`/u.test(raw.slice(index+2))?'':token;
+      });
       const scan=/^\s*Правила:\s/iu.test(raw)
         ?syntax.replace(/`- \[[ x]\] (?:[🟠🟡] [\p{L}]+-N …|… \(улика: коммит или №\))`/gu,'')
         :syntax;
@@ -132,7 +137,7 @@ function audit({project,registers,previous,panel,sources,decisions=[],initial=fa
       const multiple=(raw.match(/\(\s*улика\s*:/giu)??[]).length>1;
       const historical=multiple&&entries?.find(r=>r.line===line&&r.closed&&!r.proof);
       const ref=historical&&JSON.stringify([name,historical.key]);
-      const unchanged=ref&&priorRows.get(ref)?.fingerprint===rows.get(ref)?.fingerprint;
+      const unchanged=ref&&digest(priorRows.get(ref)?.fingerprint)&&priorRows.get(ref).fingerprint===rows.get(ref)?.fingerprint;
       if(unchanged)issue('review-evidence',{name,line});
       if(markers.length>1||(markers.length&&!item.test(raw))||
          (multiple&&!unchanged)||
