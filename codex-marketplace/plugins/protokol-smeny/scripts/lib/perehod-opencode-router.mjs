@@ -172,6 +172,9 @@ export function роутерПереходаOpenCode(ctx, directory, { projectTr
         const after=await nativeStartFor(cwd,id);
         if (Number.isSafeInteger(after) && after > 0 && after !== attempt.before && after >= at && after <= completedAt) nativeStartAt=after;
       }
+      // Reopening the sender to inspect it is not itself an amendment.
+      // Keep the sealed source evidence until return or the first work claim.
+      if(reason==="resume" && load(id)?.context && await this.retired(id,true))return;
       save(id, { id, cwd, epoch: reason + ":" + at, epochAt: at, nativeStartAt });
     },
     async afterTool(id, usage) {

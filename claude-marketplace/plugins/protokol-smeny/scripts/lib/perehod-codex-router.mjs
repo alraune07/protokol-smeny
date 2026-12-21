@@ -12,7 +12,7 @@ import { прочестьОкноПереходаCodex, свидетельств
 
 import { isDeepStrictEqual } from "node:util";
 import { homedir } from "node:os";
-import { отпечатокПравCodex } from "./perehod-codex-native.mjs";
+import { отпечатокПравCodex, amendmentDigest } from "./perehod-codex-native.mjs";
 
 // A named preset alone is insufficient. Compare all fields, including the
 // writable roots and the restrictions on project metadata, to the native preset.
@@ -82,8 +82,7 @@ function reviewed(response,id,changes) {
     const items=data.turns.flatMap(t=>t.items);
     return data.thread.id===id && data.thread.hostId==="local" && changes.every(c=>
       items.some(i=>i.type==="userMessage" && i.id===c.id && !i.truncated && Array.isArray(i.content) && i.content.length &&
-        i.content.every(x=>x.type==="text" && typeof x.text==="string" && !x.truncated) &&
-        createHash("sha256").update(i.content.map(x=>x.text).join("")).digest("hex")===c.textHash));
+        typeof c.textHash==="string" && amendmentDigest(i.content)===c.textHash));
   } catch {return false;}
 }
 

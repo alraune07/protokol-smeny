@@ -228,6 +228,20 @@ export function неподтверждённаяПодготовкаCodex(comman
     !штатнаяКомандаВыходаCodex(command, cwd, id, projectTrusted);
 }
 
+// Native transcripts and read_thread spell the same attachment differently.
+// Preserve the order and boundaries of every part, without storing the text.
+export function amendmentDigest(parts) {
+  if(!Array.isArray(parts)||!parts.length)return null;
+  const items=[];
+  for(const x of parts){
+    if(!x||x.truncated)return null;
+    if(x.type==="text"&&typeof x.text==="string")items.push(["text",x.text]);
+    else if(["local_image","localImage"].includes(x.type)&&typeof x.path==="string"&&x.path)
+      items.push(["local_image",x.path]);
+    else return null;
+  }
+  return createHash("sha256").update(JSON.stringify(items)).digest("hex");
+}
 export function отпечатокПравCodex(context, id, meta = {}) {
   if (!context?.permission_profile || !context.approval_policy || !context.approvals_reviewer ||
       !Array.isArray(meta.runtime_workspace_roots)) return null;
@@ -320,9 +334,9 @@ export function прочестьОкноПереходаCodex(input, { home = pr
         if (since && at > since) {
           if (unmatched !== 1 || !p.item.id || amendments.length >= 10) incomplete = true;
           else {
-            const parts=p.item.content;
-            if(!Array.isArray(parts)||!parts.length||parts.some(x=>x.type!=="text"||typeof x.text!=="string"||x.truncated)) incomplete=true;
-            else amendments.push({id:p.item.id,at,textHash:createHash("sha256").update(parts.map(x=>x.text).join("")).digest("hex")});
+            const textHash=amendmentDigest(p.item.content);
+            if(!textHash)incomplete=true;
+            else amendments.push({id:p.item.id,at,textHash});
           }
           unmatched = 0;
         }
