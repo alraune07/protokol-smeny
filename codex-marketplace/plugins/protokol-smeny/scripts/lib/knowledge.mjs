@@ -70,13 +70,17 @@ export function inspectMap(cwd,query=""){
   }
   return {name,items,errors,matches};
 }
+let debtSummary;
+try { ({debtSummary}=await import("./debt-host.mjs")); } catch {}
 export function guide(root,query=""){
   try{
     const r=inspectMap(root,query);
     const message=r.name?"Карта источников · "+r.name+(r.matches.length?" · строки "+r.matches.join(", "):"")+
       " · проверено ссылок "+r.items.length+(r.errors.length?" · сверить "+r.errors.slice(0,3).join(", "):""):
       "Карта источников не найдена или недоступна. Сверь исходные документы.";
-    return message+"\nНачни с родной «Знаем». Режим --опыт дополняет поиск при пробеле, споре или уточнении. На выходе сохрани урок и источник в родном документе. Решения сверяй с поздними уточнениями и доказательствами. Не дублируй план. При расхождении покажи обе ссылки. Справка не заменяет вход и не останавливает передачу.";
+    let debts="";
+    if(!query)try{debts=debtSummary(root)}catch{debts="Сверка долгов недоступна. Сверь исходники."}
+    return message+(debts?"\n"+debts:"")+"\nНачни с родной «Знаем». Режим --опыт дополняет поиск при пробеле, споре или уточнении. На выходе сохрани урок и источник в родном документе. Решения сверяй с поздними уточнениями и доказательствами. Не дублируй план. При расхождении покажи обе ссылки. Справка не заменяет вход и не останавливает передачу.";
   }catch{return "Карта недоступна. Продолжи по подлинникам проекта."}
 }
 export function bootstrap(cwd,cfg) {

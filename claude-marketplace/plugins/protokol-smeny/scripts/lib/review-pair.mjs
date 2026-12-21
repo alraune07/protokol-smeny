@@ -17,6 +17,8 @@ import {звеньяКоманды,подкомандаGit} from './zamok.mjs';
 import {createHash} from 'node:crypto';
 let verifyMutations;
 try { ({verifyMutations}=await import('./mutation-proof.mjs')); } catch {}
+let checkDebtRelease;
+try { ({checkDebtRelease}=await import('./debt-host.mjs')); } catch {}
 let verifyWorld;
 try { ({verifyWorld}=await import('./world-evidence.mjs')); } catch {}
 const home=homedir();
@@ -104,5 +106,7 @@ export function release(input,verify=reports){
    commit=a[2];
   }else throw Error('Не определена версия для выпуска');
   verify(commit,String(input.session_id||'').toLowerCase(),undefined,root,projectKey(root));
+  ensure(typeof checkDebtRelease==='function','Не загружена сверка долгов');
+  checkDebtRelease(root,commit);
  }catch(e){return deny(e.message)}
 }

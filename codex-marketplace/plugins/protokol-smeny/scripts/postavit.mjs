@@ -101,6 +101,17 @@ if (объявлять) {
 if (код === 0 && писать && !р.уже) console.log("Дальше: начни новую сессию в проекте (хук поставит метку входа), потом protokol-vhod → прочти файл целиком → protokol-ekzamen.");
 else if (код === 0 && !писать && !р.уже) console.log("\nЗаписать: та же команда с добавленным --запиши (флаги --проверки, --объяви, --с-модом повтори).");
 if (код === 0 && писать && !р.уже) {
+  // Existing projects and existing documents are never rewritten.
+  try {
+    const fs=await import("node:fs"),path=await import("node:path");
+    const {путьДокумента}=await import("./lib/chistka.mjs");
+    const target=путьДокумента(р.корень,р.настройки.долги||"docs/DOLGI.md");
+    if (target&&!fs.existsSync(target)&&path.dirname(target)===path.join(р.корень,"docs")&&path.basename(target)==="DOLGI.md"){
+      fs.mkdirSync(path.dirname(target),{recursive:true});
+      if(!path.relative(path.dirname(target),fs.realpathSync.native(path.dirname(target))))
+        fs.writeFileSync(target,"# Долги проекта\n<!-- панель: долги -->\n\nПорядок учёта и сверки в scripts/lib/DEBTS.md плагина.\n",{flag:"wx",mode:0o600});
+    }
+  } catch {console.log("Сверь доступность реестра долгов. Не перезаписывай документы.");}
   try { const {bootstrap}=await import("./lib/knowledge.mjs");console.log(bootstrap(р.корень,р.настройки)); }
   catch {console.log("Сверь карту источников. Установка сохранена.");}
 }
