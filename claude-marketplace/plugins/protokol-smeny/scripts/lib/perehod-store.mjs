@@ -36,7 +36,7 @@ export function хранилищеПереходов(root) {
       finally { closeSync(fd); }
       return true;
     },
-    async write(key, value, { expectedPhase, expectedCallID, expectedExitAt, expectedPending, ackFirstTool=false, recordRead=false, returnUnclaimed=false, acceptContext=false } = {}) {
+    async write(key, value, { expectedPhase, expectedCallID, expectedExitAt, expectedPending, ackFirstTool=false, recordRead=false, confirmRead=false, returnUnclaimed=false, acceptContext=false } = {}) {
       const lock = file(key) + ".lock"; let fd;
       // Критическая секция целиком синхронна. Между процессами — wx, после аварии
       // занятый lock не даёт разрешения перезаписать состояние или создать окно заново.
@@ -75,15 +75,23 @@ export function хранилищеПереходов(root) {
           записатьСостояние(path,JSON.stringify(returned)+"\n");
           return returned;
         }
+        if(confirmRead){
+          if(previous?.phase!=="entered"||!previous.firstToolPending||!previous.requiresRead||
+             previous.client!=="codex"||previous.key!==key||previous.successorID!==value.successorID||
+             previous.exitAt!==expectedExitAt||!value.readCall||previous.readCall!==value.readCall)return previous;
+          const complete={...previous,readComplete:previous.readCall};
+          записатьСостояние(path,JSON.stringify(complete)+"\n");
+          return complete;
+        }
         if(recordRead){
           if(previous?.phase!=="entered"||!previous.firstToolPending||!previous.requiresRead||
              previous.client!=="codex"||previous.key!==key||previous.successorID!==value.successorID||
              previous.exitAt!==expectedExitAt||previous.readCall===value.readCall)return previous;
-          const reading={...previous,readCall:value.readCall};
+          const reading={...previous,readCall:value.readCall,readComplete:null};
           записатьСостояние(path,JSON.stringify(reading)+"\n");
           return reading;
         }
-        if(ackFirstTool && previous?.requiresRead && (!previous.readCall||previous.readCall!==value.readCall))return previous;
+        if(ackFirstTool && previous?.requiresRead && (!previous.readCall||previous.readCall!==value.readCall||previous.readComplete!==previous.readCall))return previous;
         if (ackFirstTool && previous?.phase==="entered" && previous.firstToolPending===true &&
             ["codex","opencode"].includes(previous.client) && previous.client===value.client && previous.mode==="context" && previous.key===key &&
             previous.successorID===value.successorID && previous.exitAt===expectedExitAt) {

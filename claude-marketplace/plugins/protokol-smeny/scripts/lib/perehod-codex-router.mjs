@@ -1,7 +1,7 @@
 /** Единственная личная Codex-обвязка сопровождает настоящие nested Desktop tools. */
 import { createHash } from "node:crypto";
 import { передачаКонтекста, инструкцияКонтекста, сообщениеКонтекста, прочестьКонтекст } from "./perehod-konteksta.mjs";
-import { existsSync, readdirSync, realpathSync } from "node:fs";
+import { existsSync, readdirSync, realpathSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { обычныйJSON } from "./perehod-portable.mjs";
 import { политикаПерехода } from "./perehod-policy.mjs";
@@ -107,6 +107,20 @@ function readCommand(cwd,ticket){
   return process.platform==="win32"
     ? "Get-Content -LiteralPath '"+file.replaceAll("'","''")+"' -Raw -Encoding utf8"
     : "cat -- '"+file.replaceAll("'","'\\''")+"'";
+}
+function completeRead(input,cwd,ticket){
+  if(!ticket.readCall||ticket.readCall!==input.tool_use_id||input.truncated||input.tool_input?.truncated)return false;
+  const command=readCommand(cwd,ticket),response=input.tool_response;
+  if(!command||command!==(input.tool_input?.command??input.tool_input?.cmd)||
+     !["Bash","PowerShell","exec_command"].includes(input.tool_name))return false;
+  const text=typeof response==="string"?response:
+    response?.exit_code===0&&!response.truncated&&!response.isError?response.output:null;
+  if(typeof text!=="string")return false;
+  const normalize=s=>s.replace(/^\uFEFF/,"").replace(/\r\n/g,"\n");
+  const point=прочестьКонтекст(cwd,ticket);
+  if(!point)return false;
+  const expected=normalize(readFileSync(point,"utf8")),actual=normalize(text);
+  return !!expected.trim() && (actual===expected || actual===expected+"\n") && !!прочестьКонтекст(cwd,ticket);
 }
 function readHint(command){
   return "До первой рабочей команды прочти точку целиком отдельным вызовом оболочки. Задай достаточный лимит вывода. Только эта команда без добавлений:\n"+command;
@@ -266,6 +280,13 @@ export async function переходDesktopCodex(input, { prepare = value => val
       await giveBack(ticket);
       return event==="PreToolUse"?deny("После входа изменились настройки или началась новая смена. Работа возвращена источнику. Не создавай окно повторно."):null;
     }
+    if(event==="PostToolUse" && ticket.requiresRead && ticket.readCall && ticket.readCall===input.tool_use_id){
+      let complete=false;
+      try{complete=completeRead(input,cwd,ticket)}catch{}
+      if(!complete)return context(event,"Чтение точки не подтверждено. Повтори его целиком с достаточным лимитом вывода.");
+      const updated=await store.write(ticket.key,ticket,{confirmRead:true,expectedExitAt:ticket.exitAt});
+      return updated?.readComplete===ticket.readCall ? context(event,"Точка получена полностью. Сверь исходную цель, ограничения и поздние поправки перед первой работой.") : null;
+    }
     // Only the next PreToolUse can claim the work. A result may arrive
     // here after admission for a request made before the exam.
     if(event==="Stop" && ticket.requiresRead) {
@@ -276,7 +297,7 @@ export async function переходDesktopCodex(input, { prepare = value => val
     if(isCreate)return deny("Первый шаг получателя не может открывать новое окно.");
     const a=evidence(prepare({...input,session_id:ticket.sourceID,transcript_path:ticket.sourceTranscript}),
       {threshold,since:ticket.exitAt});
-    const unchanged=a && a.id===ticket.sourceID && a.epoch===ticket.epoch && !a.cancelled && !a.limited &&
+    const unchanged=native.lastUserAt===ticket.receiverThrough && a && a.id===ticket.sourceID && a.epoch===ticket.epoch && !a.cancelled && !a.limited &&
       a.lastUserAt===ticket.reviewedThrough && a.control?.collaboration_mode?.mode!=="plan" &&
       a.control?.permission_mode!=="plan" && matchesTicket(a,ticket) && !a.parentID &&
       a.model?.id===ticket.model.id && a.model.providerID===ticket.model.providerID && a.effort===ticket.effort &&
@@ -301,7 +322,7 @@ export async function переходDesktopCodex(input, { prepare = value => val
         return locked?.phase==="entered" && locked.firstToolPending===true && locked.readCall===input.tool_use_id
           ? null:deny("Состояние передачи изменилось. Не продолжай.");
       }
-      if(!ticket.readCall || native.lastCommand?.id!==ticket.readCall || !native.lastCommand.success ||
+      if(!ticket.readCall || ticket.readComplete!==ticket.readCall || native.lastCommand?.id!==ticket.readCall || !native.lastCommand.success ||
          native.lastCommand.at<ticket.enteredAt)return deny(readHint(command));
     }
     const ack=await store.write(ticket.key,ticket,{ackFirstTool:true,expectedExitAt:ticket.exitAt});
@@ -415,7 +436,7 @@ export async function переходDesktopCodex(input, { prepare = value => val
         if(!command)return rejectBeforeEntry("Путь к точке недоступен.");
         extra+="\n"+readHint(command);
       }
-      const saved = await store.write(source.key, { ...source, ...accepted, enteredAt:proof.entry.at,pendingAdmission:false,reviewedThrough,firstToolPending:!!notice,requiresRead:!!notice,
+      const saved = await store.write(source.key, { ...source, ...accepted, enteredAt:proof.entry.at,pendingAdmission:false,reviewedThrough,firstToolPending:!!notice,requiresRead:!!notice,receiverThrough:native.lastUserAt,
         successorPermissionsFingerprint:native.permissionsFingerprint, restrictedFallback:source.permissionsFingerprint!==native.permissionsFingerprint && !equivalentFull, ownVisualRootDifference:equivalentFull },
         {expectedPhase:"created",expectedCallID:source.callID,expectedExitAt:source.exitAt});
       if (saved?.phase!=="entered" || saved.successorID!==native.id)
@@ -429,6 +450,8 @@ export async function переходDesktopCodex(input, { prepare = value => val
         }
         return context(event,notice+extra);
       }
+    } else if (source.mode==="context" && event==="PreToolUse" && /^(?:apply_patch|Edit|Write|MultiEdit|NotebookEdit|create_thread)$/.test(tool)){
+      return deny("До своего экзамена и чтения точки предметные правки и создание окон запрещены.");
     } else if (source.mode==="context" && event==="Stop"){
       return rejectBeforeEntry("Экзамен не подтверждён.");
     } else if (source.mode === "context" && event === "PostToolUse") {
