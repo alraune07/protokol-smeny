@@ -338,7 +338,15 @@ export async function переходDesktopCodex(input, { prepare = value => val
         {expectedPhase:"created",expectedCallID:source.callID,expectedExitAt:source.exitAt});
       if (saved?.phase!=="entered" || saved.successorID!==native.id)
         return event==="PreToolUse" ? deny("Сверь запись входа. Повторное создание запрещено.") : null;
-      if (notice) return event==="Stop"?{decision:"block",reason:notice+extra}:context(event,notice+extra);
+      if (notice) {
+        if(event==="Stop")return {decision:"block",reason:notice+extra};
+        if(event==="PreToolUse"){
+          const blocked=deny("Команда не запущена. "+notice+extra);
+          blocked.hookSpecificOutput.additionalContext=notice+extra;
+          return blocked;
+        }
+        return context(event,notice+extra);
+      }
     } else if (source.mode==="context" && event==="Stop"){
       return rejectBeforeEntry("Экзамен не подтверждён.");
     } else if (source.mode === "context" && event === "PostToolUse") {

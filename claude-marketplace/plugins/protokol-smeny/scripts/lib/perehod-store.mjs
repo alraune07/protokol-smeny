@@ -36,7 +36,7 @@ export function хранилищеПереходов(root) {
       finally { closeSync(fd); }
       return true;
     },
-    async write(key, value, { expectedPhase, expectedCallID, expectedExitAt, expectedPending, ackFirstTool=false, returnUnclaimed=false } = {}) {
+    async write(key, value, { expectedPhase, expectedCallID, expectedExitAt, expectedPending, ackFirstTool=false, returnUnclaimed=false, acceptContext=false } = {}) {
       const lock = file(key) + ".lock"; let fd;
       // Критическая секция целиком синхронна. Между процессами — wx, после аварии
       // занятый lock не даёт разрешения перезаписать состояние или создать окно заново.
@@ -51,6 +51,20 @@ export function хранилищеПереходов(root) {
         catch (error) { if (error.code !== "ENOENT") throw error; }
         // The same exclusive update serializes first use and return. A
         // successful first tool claim is terminal even for a stale caller.
+        // The sender may acknowledge its prompt concurrently. Only that
+        // monotonic transition is equivalent, and only for this exact ticket.
+        if (acceptContext) {
+          if(previous?.client!=="opencode" || previous.mode!=="context" || previous.key!==key ||
+             previous.sourceID!==value.sourceID || previous.successorID!==value.successorID ||
+             previous.knowledgeTransfer!==value.knowledgeTransfer || previous.noPrompt ||
+             previous.exitAt!==expectedExitAt || value.phase!=="entered" ||
+             !["created","prompted"].includes(previous.phase) ||
+             (previous.phase!==expectedPhase && !(expectedPhase==="created" && previous.phase==="prompted")))
+            return previous;
+          const accepted={...previous,action:"done",phase:"entered",firstToolPending:true,enteredAt:value.enteredAt};
+          записатьСостояние(path,JSON.stringify(accepted)+"\n");
+          return accepted;
+        }
         if (returnUnclaimed) {
           if(!["codex","opencode"].includes(previous?.client) || previous.client!==value.client || previous.mode!=="context" || previous.key!==key ||
              previous.sourceID!==value.sourceID || previous.successorID!==value.successorID ||

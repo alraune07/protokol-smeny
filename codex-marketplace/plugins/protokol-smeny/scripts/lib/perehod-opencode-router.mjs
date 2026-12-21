@@ -92,7 +92,7 @@ export function роутерПереходаOpenCode(ctx, directory, { projectTr
       if(!current||current.successorID!==id||current.exitAt!==record.exitAt ||
          !["prompted","created"].includes(current.phase))return {action:"wait"};
       const saved=await store.write(tag.key, { ...record, ...accepted, enteredAt:proof.at, firstToolPending:!!notice },
-        {expectedPhase:current.phase,expectedExitAt:record.exitAt});
+        {expectedPhase:current.phase,expectedExitAt:record.exitAt,acceptContext:!!notice});
       if(saved?.phase!=="entered"||saved.successorID!==id)return {action:"wait"};
       if(notice)return {...accepted,notice};
     }
