@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { closeSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, isAbsolute, relative, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 let контрактЛиний = null;
@@ -41,14 +41,25 @@ export function входыПрибора(событие, { windows = process.pla
 function естьПреемник(input) {
   try {
     const cwd = realpathSync.native(input.cwd), dir = join(cwd, ".protokol/sostoyanie");
+    return естьПреемникВКаталоге(input,cwd,dir);
+  } catch { return false; }
+}
+
+export function естьПреемникВКаталоге(input,cwd,dir) {
+  try {
     if (relative(dir,realpathSync.native(dir))) return false;
     return readdirSync(dir).filter(n => /^perehod-[0-9a-f]{64}\.json$/.test(n)).some(n => {
-      const path=join(dir,n), stat=lstatSync(path);
-      if (!stat.isFile() || stat.nlink!==1 || stat.size>16384) return false;
-      const r=JSON.parse(readFileSync(path,"utf8"));
-      return r.mode==="context" && r.client==="codex" && r.cwd===cwd && r.sourceID===input.session_id &&
-        r.key===n.slice(8,-5) && r.exitAt>=Date.parse(input.словоВладельцаCodex) &&
-        r.successorID && r.successorID!==r.sourceID && ["created","entered"].includes(r.phase);
+      try {
+        const path=join(dir,n), stat=lstatSync(path);
+        if (!stat.isFile() || stat.nlink!==1 || stat.size>16384) return false;
+        const r=JSON.parse(readFileSync(path,"utf8"));
+        return r.mode==="context" && r.client==="codex" && r.cwd===cwd && r.sourceID===input.session_id &&
+          r.key===n.slice(8,-5) && r.exitAt>=Date.parse(input.словоВладельцаCodex) &&
+          r.successorID && r.successorID!==r.sourceID && ["created","entered"].includes(r.phase);
+      } catch {
+        // A missing or unreadable neighbour cannot stand in for this transfer.
+        return false;
+      }
     });
   } catch { return false; }
 }

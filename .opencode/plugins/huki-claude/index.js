@@ -6,7 +6,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 /** Foreign native tasks do not become this window's work;malformed data stays unknown. */
 export function фонПереходаOpenCode(value,id){
-  if(!Array.isArray(value)||value.some(v=>!v||typeof v!=="object"||Array.isArray(v)||v.sessionID!==undefined&&typeof v.sessionID!=="string"))return null;
+  if(!Array.isArray(value)||value.some(v=>!v||typeof v!=="object"||Array.isArray(v)||v.sessionID!==undefined&&(typeof v.sessionID!=="string"||!/^ses_[A-Za-z0-9]{1,75}$/.test(v.sessionID))))return null;
   return value.filter(v=>!v.sessionID||v.sessionID===id);
 }
 

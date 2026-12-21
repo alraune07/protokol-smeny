@@ -1,6 +1,6 @@
 {
   "name": "protokol-smeny",
-  "version": "0.12.20",
+  "version": "0.12.21",
   "description": "Протокол смены владельца (С-128): роли эталона scripts/lib/etalon-protokola.mjs без имён линий. Работает только в проектах с файлом .protokol/nastroyki.json.",
   "author": {
     "name": "alraune07"
