@@ -411,7 +411,7 @@ export function orderedChecks(input, classify, configured = "", dialect = "porta
       const reached=part.guard!=="||"&&(part.guard!=="&&"||
         (index===parts.length-1&&!piped&&codes.includes(0)&&!parts.some(x=>x.guard==="||")));
       const valid=!failed&&!opaque&&!ambiguous&&reached&&safePipe&&!redirects&&
-        !/(?:^|\s)(?:--help|-h|--version|--list(?:Tests)?|--collect-only|--dry-run|--showConfig)(?:\s|$)/i.test(cmd)&&
+        !/(?:^|\s)(?:--help|-h|--version|--list(?:Tests)?|--collect-only|--dry-run|--showConfig|--watch(?:All)?(?:=true)?|--ui|--debug|--interactive|--co)(?:\s|$)/i.test(cmd)&&
         !/\$\(|\$\{|[{}]/.test(cmd)&&
         (dialect!=="summary"||kind==="прогон")&&
         (!official||(/^✅ Проверки (?:БЫСТРЫЕ )?зелёные(?:\s|$)/mu.test(text)&&!/свидетельство не положено/iu.test(text)))&&
@@ -450,6 +450,7 @@ export function orderedChecks(input, classify, configured = "", dialect = "porta
 }
 function failedExecution(text){
   text=text.replace(/\x1b\[[\d;]*m/g,"");
+  if(/\bSIG[A-Z0-9]{2,}\b/.test(text)||/\b(?:exited with signal|terminated by|killed by|waiting for (?:file |code )?changes|watch mode|watching for|press (?:h|q|enter|any key) to|still running|in progress|execution (?:failed|aborted|interrupted)|segmentation fault|core dumped|out of memory|no tests? (?:executed|discovered|selected))\b/im.test(text))return true;
   if(/^\s*(?:Process running with session ID|Error:|Traceback \(|No tests found|(?:#|ℹ) (?:pass|tests) 0\b|0 passed\b|[1-9]\d* errors?\b|not ok \d|(?:#|ℹ) (?:fail|cancelled) [1-9]|FAILED\b|❌|🔴 Проверки)/im.test(text))return true;
   if(/\b[1-9]\d* (?:errors?|fail(?:ed|ing|ures?)?|cancelled|aborted|timed out)\b|\b(?:failures?|errors?):\s*[1-9]|\bRan 0 tests?\b|(?:Exit code:|exited with code)\s*-?[1-9]\d*\b|^\s*(?:Unhandled Error|FAIL(?:ED)?\b|✖|× |ERROR\b|Bail out!|panic:)/im.test(text))return true;
   if(/\b(?:Tests?|Test Files|Suites?):?\s+0\s+(?:passed|passing)\b|\b0 (?:tests? (?:run|passed)|passing)\b|^\s*(?:no tests (?:found|ran|collected)|tests? failed|failure\b|fatal\b|exception\b|process (?:killed|terminated|interrupted)|command (?:failed|killed|terminated|interrupted))|\b(?:exit(?:ed with)?[_ ]?(?:code|status)|return[_ ]?code)[:= ]+\s*-?[1-9]\d*/im.test(text))return true;
