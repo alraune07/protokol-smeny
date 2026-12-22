@@ -395,7 +395,8 @@ export function orderedChecks(input, classify, configured = "", dialect = "porta
       conditional ||= part.guard==="&&"||part.guard==="||";
       const redirects=/(?:^|[^>])>(?!&\d)|\|\s*(?:tee(?:-object)?|set-content|out-file|add-content)\b/i.test(plain.replace(/\d?>&\d/g,""));
       const piped=plain.includes("|");
-      const safePipe=!piped||/^[^|]+(?:\|\s*(?:Select-Object\s+-(?:Last|First)\s+\d+|Out-String|Out-Host)\s*)+$/i.test(plain);
+      // Only our official checker emits a self-contained terminal verdict.
+      const safePipe=!piped||(ps&&official&&/^[^|]+\|\s*Select-Object\s+-Last\s+[1-9]\d*$/i.test(plain));
       const savedSummary=dialect==="summary"&&kind==="прогон"&&!!status.persistedOutputPath;
       const partial=/^Warning: truncated output|^Could not find |^Cannot find module/im.test(text)||
         (text.match(/^(?:#|ℹ) pass [1-9]\d*\b/gm)||[]).length>(text.match(/^(?:#|ℹ) fail 0\b/gm)||[]).length;
@@ -420,9 +421,9 @@ export function orderedChecks(input, classify, configured = "", dialect = "porta
     if(!known){
       const silent=ps && /^(?:(?:placeholder|''|\$\w+)\s*\|\s*)?(?:Set-Content|Add-Content|Out-File)\s+[^|;&(){}]+$/i.test(plain) &&
         !/-PassThru\b|\$\(/i.test(s);
-      const simple=/^(?:echo|printf)\s+[^|;&(){}<>]*>\s*>?\s*[^|;&(){}<>]+$/i.test(plain)||
+      const simple=/^(?:echo|printf)\s+[^|;&(){}<>]*\s>>?\s*[^|;&(){}<>]+$/i.test(plain)||
         ps&&/^(?:\$\w+\s*=\s*(?:''|\d+|\$\w+)|Get-Date(?: -Format [\w:.-]+)?|exit \$LASTEXITCODE)$/i.test(plain);
-      if(!silent&&!simple)ambiguous=true;
+      if((!silent&&!simple)||/\$\(|\x60/.test(s)||/-Pass(?:T(?:h(?:r(?:u)?)?)?)?\b/i.test(s))ambiguous=true;
     }
   }
   if(!runners&&!events.some(x=>x.kind==="нет-подтверждения"))return null;
