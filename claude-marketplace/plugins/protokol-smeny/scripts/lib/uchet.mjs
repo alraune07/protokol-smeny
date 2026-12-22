@@ -377,7 +377,7 @@ export function orderedChecks(input, classify, configured = "", dialect = "porta
   const content=Array.isArray(status.content)?status.content.filter(x=>x?.type==="text").map(x=>x.text).join("\n"):status.content;
   const text=(typeof response==="string"?response:[...new Set([status.stdout,status.output,content,status.stderr].filter(x=>typeof x==="string").map(s=>s.trim()))].join("\n")).replace(/\x1b\[[\d;]*m/g,"");
   const failed=stopped||input.timed_out||input.timedOut||input.interrupted||input.cancelled||input.error||input.is_error||input.isError||codes.some(x=>x!==0)||failedExecution(text);
-  const summaryCount=Math.max(...[/✅ Проверки (?:БЫСТРЫЕ )?зелёные/gu,/^(?:#|ℹ) pass [1-9]\d*\b/gm,/^\s*Test Files\s+[1-9]\d*\s+passed/gm,/^\s*Tests:?\s+[1-9]\d*\s+passed/gm,/^\s*(?:=+\s*)?[1-9]\d* (?:passed|passing)\b/gm,/^Ran [1-9]\d* tests? in [^\n]+\s+OK\b/gm,/^ok\s+\S+\s+(?:[.\d]+s|\(cached\))/gm].map(re=>(text.match(re)||[]).length));
+  const summaryCount=Math.max(...[/✅ Проверки (?:БЫСТРЫЕ )?зелёные/gu,/^(?:#|ℹ) pass [1-9]\d*\b/gm,/^\s*Test Files\s+[1-9]\d*\s+passed/gm,/^\s*Tests:?\s+[1-9]\d*\s+passed/gm,/^\s*(?:=+\s*)?[1-9]\d* (?:passed|passing)\b/gm,/^Ran [1-9]\d* tests? in [^\n]+\s+OK\b/gm,/^ok[ \t]+(?![^\r\n]*\[(?:no tests to run|no test files|no tests)\])\S+[ \t]+(?:\d+(?:\.\d+)?s|\(cached\))(?=[ \t]|$)/gm].map(re=>(text.match(re)||[]).length));
   const configuredText=String(configured||"").trim().replace(/\s+/g," ").toLowerCase();
   const events=[];
   let runners=0,ambiguous=false;
@@ -450,7 +450,7 @@ export function orderedChecks(input, classify, configured = "", dialect = "porta
 }
 function failedExecution(text){
   text=text.replace(/\x1b\[[\d;]*m/g,"");
-  if(/^\s*(?:Process running with session ID|Error:|Traceback \(|No tests found|(?:#|ℹ) (?:pass|tests) 0\b|0 passed\b|\d+ errors?\b|not ok \d|(?:#|ℹ) (?:fail|cancelled) [1-9]|FAILED\b|❌|🔴 Проверки)/im.test(text))return true;
+  if(/^\s*(?:Process running with session ID|Error:|Traceback \(|No tests found|(?:#|ℹ) (?:pass|tests) 0\b|0 passed\b|[1-9]\d* errors?\b|not ok \d|(?:#|ℹ) (?:fail|cancelled) [1-9]|FAILED\b|❌|🔴 Проверки)/im.test(text))return true;
   if(/\b[1-9]\d* (?:errors?|fail(?:ed|ing|ures?)?|cancelled|aborted|timed out)\b|\b(?:failures?|errors?):\s*[1-9]|\bRan 0 tests?\b|(?:Exit code:|exited with code)\s*-?[1-9]\d*\b|^\s*(?:Unhandled Error|FAIL(?:ED)?\b|✖|× |ERROR\b|Bail out!|panic:)/im.test(text))return true;
   if(/\b(?:Tests?|Test Files|Suites?):?\s+0\s+(?:passed|passing)\b|\b0 (?:tests? (?:run|passed)|passing)\b|^\s*(?:no tests (?:found|ran|collected)|tests? failed|failure\b|fatal\b|exception\b|process (?:killed|terminated|interrupted)|command (?:failed|killed|terminated|interrupted))|\b(?:exit(?:ed with)?[_ ]?(?:code|status)|return[_ ]?code)[:= ]+\s*-?[1-9]\d*/im.test(text))return true;
   return /^\s*(?:npm (?:ERR!|error\b)|ERR_PNPM_|ELIFECYCLE\b|yarn error\b|error Command failed\b|error: script\b|node: bad option|Command failed with exit code|timeout\b|interrupted\b|killed\b|terminated\b|cancel[l]?ed\b|aborted\b)|\b(?:timed out|ETIMEDOUT|SIG(?:TERM|KILL|INT)|exit status [1-9]\d*)\b/im.test(text);
