@@ -8,7 +8,7 @@ import { входыПрибора, запретПрибора, остатокС�
 import { словоЛинии } from "./liniya.mjs";
 import { мирИзЗаписиCodex } from "./codex-zapis.mjs";
 import { найтиНастройки } from "../scripts/lib/nastroyki.mjs";
-import { началоХода, прочестьУчёт, записатьДействие } from "../scripts/lib/uchet.mjs";
+import { начатьХод, началоХода, прочестьУчёт, записатьДействие } from "../scripts/lib/uchet.mjs";
 import { безНевидимых } from "../scripts/lib/chistka.mjs";
 import { записатьСостояние } from "../scripts/lib/sostoyanie.mjs";
 import { когдаСдана } from "../scripts/lib/porog.mjs";
@@ -200,9 +200,14 @@ function run(input) {
   const directory = join(data, hash(process.platform === "win32" ? cwd.toLowerCase() : cwd), session);
   const snapshot = join(directory, "после-сжатия.txt");
   const transcript = typeof input.transcript_path === "string" && isAbsolute(input.transcript_path) ? input.transcript_path : null;
-  const profile = найтиНастройки(cwd);
+  const parent = найтиНастройки(cwd);
+  // A nested workspace owns its startup and checkpoint. Keep the full
+  // parent checks for every tool and record research for this session.
+  const nested = parent.есть && !parent.ошибка && parent.корень && relative(parent.корень,cwd);
+  if(nested && event==="UserPromptSubmit") начатьХод(parent.корень,input.session_id);
+  const profile = nested && !["PreToolUse","PostToolUse"].includes(event) ? {есть:false} : parent;
 
-  if (profile.есть && !profile.ошибка && ["PreToolUse", "Stop"].includes(event)) registerWeb(input, profile.корень);
+  if (parent.есть && !parent.ошибка && ["PreToolUse", "Stop"].includes(event)) registerWeb(input, parent.корень);
 
   if (event === "PreToolUse") {
     const result = profile.есть ? legacy(event, input) : {};

@@ -111,7 +111,7 @@
   "codex-marketplace/plugins/protokol-smeny/bin/protokol-znaem": "2f914d007573e417eec4156990ebb0e264dbbc041a97bd86e338811cd8d0d8bd",
   "codex-marketplace/plugins/protokol-smeny/hooks/codex-huk.mjs": "b7333133a259d96372a85c16ad1433f7c28e6ab43771cca43512efad600b2a9b",
   "codex-marketplace/plugins/protokol-smeny/hooks/codex-zapis.mjs": "8a380b9f2274726198ca8c3ff6f807b2d8980da4c2cc65a761e31771266efc8c",
-  "codex-marketplace/plugins/protokol-smeny/hooks/hook-codex.mjs": "335576ed9ecf5355416da66209ff23187f1594cd87bd994f9ad5dcff52214483",
+  "codex-marketplace/plugins/protokol-smeny/hooks/hook-codex.mjs": "699aa72282da433947b37c3f5c34d0020d8adfa87f554c9395e149af09c13cca",
   "codex-marketplace/plugins/protokol-smeny/hooks/hooks.json": "440154ed85438d2fea32dbfa4024d9ca8540f7dc684297dd655c35ca6284cd21",
   "codex-marketplace/plugins/protokol-smeny/hooks/liniya.mjs": "4f11d61277e6fc1e33425d15bbaae88af44621ed1e85c883c66c22f16f9d9db5",
   "codex-marketplace/plugins/protokol-smeny/hooks/sdacha-smeny.mjs": "3953869abb070009af93e6586c724d89cf0f82c606f2fabf504e0702ddd2076b",
