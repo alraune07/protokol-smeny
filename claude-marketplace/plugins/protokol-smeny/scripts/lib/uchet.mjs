@@ -399,7 +399,8 @@ export function orderedChecks(input, classify, configured = "", dialect = "porta
       const savedSummary=dialect==="summary"&&kind==="прогон"&&!!status.persistedOutputPath;
       const partial=/^Warning: truncated output|^Could not find |^Cannot find module/im.test(text)||
         (text.match(/^(?:#|ℹ) pass [1-9]\d*\b/gm)||[]).length>(text.match(/^(?:#|ℹ) fail 0\b/gm)||[]).length;
-      const proof=savedSummary||(!partial&&summaryCount>=runners);
+      const wrapperFailed=/^\s*(?:npm (?:ERR!|error\b)|ERR_PNPM_|ELIFECYCLE\b|yarn error\b|error Command failed\b|error: script\b|node: bad option|Command failed with exit code)/im.test(text);
+      const proof=!wrapperFailed&&(savedSummary||(!partial&&summaryCount>=runners));
       // The final status only attests the last pipeline. An earlier
       // conditional may have been skipped even when the shell exited 0.
       const reached=part.guard!=="||"&&(part.guard!=="&&"||
@@ -428,6 +429,16 @@ export function orderedChecks(input, classify, configured = "", dialect = "porta
   if(!runners&&!events.some(x=>x.kind==="нет-подтверждения"))return null;
   // There is no per-process output boundary in a combined tool result.
   // Two summaries can belong to one process or duplicate stdout and output.
+  // For a non-official runner a later command masks its exit status.
+  // Keep the historical event before a subsequent edit (it cannot
+  // authorize the edit), but do not grant any other intermediate credit.
+  for(const e of events)if(e.kind==="прогон"&&e.index<parts.length-1){
+    const tail=parts.slice(e.index+1);
+    const statusTrailer=ps&&tail.length===1&&!["&&","||"].includes(tail[0].guard)&&/^exit \$LASTEXITCODE$/i.test(tail[0].text);
+    const signed=ps&&/^(?:protokol-proverki\b|(?:&\s*)?node(?:\.exe)?\s+["']?(?:[^"'\s]*[\\/])?proverki\.mjs["']?(?:\s|$|\|))/i.test(e.text)&&
+      /^✅ Проверки (?:БЫСТРЫЕ )?зелёные(?:\s|$)/mu.test(text)&&tail.every(x=>/^(?:Get-Date(?: -Format [\w:.-]+)?|exit \$LASTEXITCODE)$/i.test(x.text));
+    if(!statusTrailer&&!signed&&!events.some(x=>x.kind==="правка"&&x.index>e.index))e.kind="нет-подтверждения";
+  }
   if(ambiguous||runners>1)
     for(const e of events)if(e.kind==="прогон")e.kind="нет-подтверждения";
   return events;
