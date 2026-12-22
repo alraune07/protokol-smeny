@@ -370,7 +370,7 @@ export function orderedChecks(input, classify, configured = "", dialect = "porta
   const failed=input.error||input.is_error||input.isError||status.error||status.isError||status.is_error||status.interrupted||status.success===false||status.ok===false||
     status.session_id!=null||codes.some(x=>x!==0)||/^(?:Exit code:\s*[1-9]|Process exited with code [1-9]|not ok \d|(?:#|ℹ) (?:fail|cancelled) [1-9]|FAILED\b|❌|🔴 Проверки)/im.test(text)||
     /\b[1-9]\d* failed\b|^\s*(?:Process running with session ID|Error:|Traceback \(|No tests found|(?:#|ℹ) (?:pass|tests) 0\b|0 passed\b|\d+ errors?\b)/im.test(text);
-  const invalid=/\b[1-9]\d* errors?\b|\bRan 0 tests?\b|(?:Exit code:|exited with code)\s*-?[1-9]\d*\b|^\s*(?:Unhandled Error|FAIL\b|✖|× )/im.test(text);
+  const invalid=/\b[1-9]\d* (?:errors?|fail(?:ed|ing|ures?)?|cancelled|aborted|timed out)\b|\b(?:failures?|errors?):\s*[1-9]|\bRan 0 tests?\b|(?:Exit code:|exited with code)\s*-?[1-9]\d*\b|^\s*(?:Unhandled Error|FAIL(?:ED)?\b|✖|× |ERROR\b|Bail out!|panic:)/im.test(text);
   const summaryCount=Math.max(...[/✅ Проверки (?:БЫСТРЫЕ )?зелёные/gu,/^(?:#|ℹ) pass [1-9]\d*\b/gm,/^\s*Test Files\s+[1-9]\d*\s+passed/gm,/^\s*Tests:?\s+[1-9]\d*\s+passed/gm,/^\s*(?:=+\s*)?[1-9]\d* (?:passed|passing)\b/gm,/^Ran [1-9]\d* tests? in [^\n]+\s+OK\b/gm,/^ok\s+\S+\s+(?:[.\d]+s|\(cached\))/gm].map(re=>(text.match(re)||[]).length));
   const configuredText=String(configured||"").trim().replace(/\s+/g," ").toLowerCase();
   const events=[];
