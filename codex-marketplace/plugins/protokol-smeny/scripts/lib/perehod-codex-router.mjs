@@ -202,7 +202,13 @@ export async function переходDesktopCodex(input, { prepare = value => val
     r.cwd===cwd && ["creating","created","entered"].includes(r.phase) && r.action);
   if (event==="PreToolUse" && outgoing) {
     if ((outgoing.phase==="created" || outgoing.firstToolPending===true) && readPeer(input,outgoing.successorID)) return null;
-    return deny(outgoing.phase==="entered" ? "Вход подтверждён. Работу продолжает получатель." :
+    // After handoff only the local recipient's status may be inspected.
+    // No shell, message delivery, writes or second creation by the source.
+    if(outgoing.phase==="entered" && outgoing.action==="done" && outgoing.firstToolPending===false &&
+       !input.agent_id && input.continue!==false && !input.reason && readPeer(input,outgoing.successorID) &&
+       input.tool_input.includeTurns===false &&
+       Object.keys(input.tool_input).every(k=>["threadId","hostId","includeTurns"].includes(k)))return null;
+    return deny(outgoing.phase==="entered" ? "Работу продолжает получатель "+outgoing.successorID+". В старом окне отвечай по известным фактам. Статус доступен через read_thread с threadId получателя и includeTurns=false. Изменения ведёт только получатель." :
       outgoing.phase==="created" ? "Вход ещё не подтверждён. Разрешена диагностика через read_thread окна "+outgoing.successorID+". Повторное создание запрещено." :
       "Результат создания ещё неизвестен. Не повторяй вызов.");
   }
@@ -557,6 +563,19 @@ export async function переходDesktopCodex(input, { prepare = value => val
   const current = входМерки(native, proof, authorization, { projectTrusted, repeat: input.stop_hook_active === true });
   if(rearmed)current.session.rearmed=true;
   const valid = оценитьПереход(current).action === "create";
+  // Only an unused request. An in-flight or unknown attempt must never
+  // become retryable, even if the quota changes after dispatch.
+  const unused=record?.phase==="requested" && record.mode==="context" && !record.callID &&
+    !unknownAttempt && !records.some(r=>r.sourceID===native.id && r.phase==="source-reserved");
+  if(unused && native.limited){
+    const note="Лимит Codex исчерпан. Создание не запускалось. Сохрани это окно и точку. Не запускай модель до восстановления лимита. После восстановления сверь последнее поручение и дождись штатного сигнала.";
+    if(event==="PostToolUse" && tool==="list_projects")return context(event,note);
+    if(event==="PreToolUse" && isCreate)return deny(note);
+  }
+  if(unused && !valid && event==="PostToolUse" && tool==="list_projects")
+    return context(event,"Создание не запускалось. Не вызывай create_thread. Проверь актуальность точки и последнее поручение в этом окне, учитывая отмену и ограничения.");
+  if(unused && valid && event==="PreToolUse" && isCreate && !record.projectID)
+    return deny("Создание не запускалось. Исходное окно остаётся рабочим. Сначала получи подтверждение выбора папки через list_projects. Без точных аргументов от обработчика не вызывай create_thread.");
   if (event === "PreToolUse" && isCreate && (record || valid || stockRequest)) {
     const allowed = await разрешитьСозданиеDesktop(record, current, input.tool_input, input.tool_use_id, store);
     if (allowed.action === "allow" && record?.knowledgeTransfer) {

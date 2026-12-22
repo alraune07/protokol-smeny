@@ -1,6 +1,6 @@
 {
   "name": "protokol-smeny",
-  "version": "0.12.22-codex.1",
+  "version": "0.12.23-codex.1",
   "description": "Протокол смены владельца. Вход, восстановление после сжатия и передача работы в Codex.",
   "author": {
     "name": "alraune07"

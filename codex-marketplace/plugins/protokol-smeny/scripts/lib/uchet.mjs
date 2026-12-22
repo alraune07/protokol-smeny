@@ -39,7 +39,7 @@ const ЗАПУСК_ТЕСТОВ = /^(?:npx\s+)?(?:vitest|jest|mocha|pytest|playw
 const GIT_БЕЗ_ПРАВОК_ФАЙЛОВ = new Set(["commit", "add", "status", "log", "diff", "show", "branch", "tag", "push", "fetch", "remote", "rev-parse", "rev-list", "config", "ls-files", "ls-tree", "cat-file", "blame", "describe", "shortlog", "reflog"]);
 
 /** Что это за действие для сверки: «правка», «прогон» или null (чтение, поиск, прочее). */
-export function видДействия(вход, корень, н) {
+function одиночноеДействие(вход, корень, н) {
   const имя = String(вход?.tool_name || "");
   const команда = String(вход?.tool_input?.command || "");
   if (имя === "Bash" || имя === "PowerShell") {
@@ -236,9 +236,7 @@ export function судитьКонецХода(вход, корень, сесс�
 
   const слово = словоГотовности(текст);
   if (слово) {
-    const последняяПравка = Math.max(0, ...правки);
-    const последнийПрогон = Math.max(0, ...учёт.filter((з) => з.вид === "прогон").map((з) => з.когда));
-    if (последняяПравка && последнийПрогон < последняяПравка) {
+    if (!свежийПрогон(учёт)) {
       держать(
         "сделано",
         `🔴 СВЕРКА СЛОВ И ДЕЛ: в докладе «${слово}», а после последней правки проверок не было.\n` +
@@ -301,4 +299,167 @@ export function началоХода(корень, сессия) {
   } catch {
     return 0;
   }
+}
+
+// Shell lists, not substrings. Never evaluate text. A pipeline has no
+// reliable ordering between its writers and its test runner.
+export function orderedChecks(input, classify, configured = "", dialect = "portable") {
+  const name=input?.tool_name;
+  if (!["Bash","PowerShell"].includes(name)) return null;
+  const ps=name==="PowerShell";
+  const raw=String(input.tool_input?.command??"");
+  if (!raw) return null;
+  const parts=[];
+  let word="", quote="", opaque=false, guard="", heredoc="", blockComment=false;
+  const flush=op=>{
+    if(word.trim()) { parts.push({text:word.trim(),guard}); guard=op; }
+    else if(op!=="\n") guard=op;
+    word="";
+  };
+  for(let i=0;i<raw.length;i++){
+    const c=raw[i],n=raw[i+1];
+    if(blockComment){if(c==="#"&&n===">"){i++;blockComment=false}continue}
+    if(heredoc){
+      const j=raw.indexOf("\n",i), end=j<0?raw.length:j;
+      const line=raw.slice(i,end).replace(/\r$/,"");
+      if(ps&&line.startsWith(heredoc)){
+        i+=heredoc.length-1;heredoc="";word+=" placeholder ";continue;
+      }
+      if(!ps&&line.trimStart()===heredoc){heredoc="";flush("\n")}
+      i=end;continue;
+    }
+    if((ps?c.charCodeAt(0)===96:c==="\\")&&quote!=="'"){
+      word+=c+(n??"");i++;continue;
+    }
+    if(quote){
+      word+=c;
+      if(c===quote){if(ps&&n===quote){word+=n;i++}else quote=""}
+      continue;
+    }
+    if(ps&&c==="@"&&(n==="'"||n==='"')&&/^[ \t]*\r?\n/.test(raw.slice(i+2,i+30))){
+      heredoc=n+"@";i=raw.indexOf("\n",i);continue;
+    }
+    if(ps&&c==="<"&&n==="#"){blockComment=true;i++;word+=" ";continue}
+    if(c==="#"&&(!word||/\s$/.test(word))){
+      const j=raw.indexOf("\n",i);
+      if(j<0)break;
+      i=j;flush("\n");continue;
+    }
+    if(c==="'"||c==='"'){quote=c;word+=c;continue}
+    if(!ps&&c==="<"&&n==="<"&&raw[i+2]!=="<"){
+      const j=raw.indexOf("\n",i);
+      const tag=j<0?null:/^<<-?\s*['"]?([a-zA-Z_]\w*)['"]?\s*$/.exec(raw.slice(i,j));
+      if(tag){heredoc=tag[1];i=j;continue}
+      opaque=true;
+    }
+    if((c==="&"||c==="|")&&n===c){flush(c+n);i++;continue}
+    if(c===";"||c==="\n"){flush(c);continue}
+    if(c==="&"&&raw[i-1]!==">"&&!(ps&&!word.trim()))opaque=true;
+    word+=c;
+  }
+  flush("");
+  if(quote||heredoc||blockComment)opaque=true;
+  const response=input.tool_response;
+  const status=response&&typeof response==="object"?response:{};
+  const codes=[status.exit_code,status.exitCode,status.code,status.metadata?.exit].filter(x=>x!=null);
+  // Only the envelope of a native string response is metadata. Never
+  // infer an exit status from a line in stdout or a nested log.
+  if(typeof response==="string"&&/^Exit code: 0\r?\nWall time: [^\r\n]+\r?\nOutput:\r?\n/.test(response))codes.push(0);
+  const content=Array.isArray(status.content)?status.content.filter(x=>x?.type==="text").map(x=>x.text).join("\n"):status.content;
+  const text=(typeof response==="string"?response:[...new Set([status.stdout,status.output,content,status.stderr].filter(x=>typeof x==="string").map(s=>s.trim()))].join("\n")).replace(/\x1b\[[\d;]*m/g,"");
+  const failed=input.error||input.is_error||input.isError||status.error||status.isError||status.is_error||status.interrupted||status.success===false||status.ok===false||
+    status.session_id!=null||codes.some(x=>x!==0)||/^(?:Exit code:\s*[1-9]|Process exited with code [1-9]|not ok \d|(?:#|ℹ) (?:fail|cancelled) [1-9]|FAILED\b|❌|🔴 Проверки)/im.test(text)||
+    /\b[1-9]\d* failed\b|^\s*(?:Process running with session ID|Error:|Traceback \(|No tests found|(?:#|ℹ) (?:pass|tests) 0\b|0 passed\b|\d+ errors?\b)/im.test(text);
+  const invalid=/\b[1-9]\d* errors?\b|\bRan 0 tests?\b|(?:Exit code:|exited with code)\s*-?[1-9]\d*\b|^\s*(?:Unhandled Error|FAIL\b|✖|× )/im.test(text);
+  const summaryCount=Math.max(...[/✅ Проверки (?:БЫСТРЫЕ )?зелёные/gu,/^(?:#|ℹ) pass [1-9]\d*\b/gm,/^\s*Test Files\s+[1-9]\d*\s+passed/gm,/^\s*Tests:?\s+[1-9]\d*\s+passed/gm,/^\s*(?:=+\s*)?[1-9]\d* (?:passed|passing)\b/gm,/^Ran [1-9]\d* tests? in [^\n]+\s+OK\b/gm,/^ok\s+\S+\s+(?:[.\d]+s|\(cached\))/gm].map(re=>(text.match(re)||[]).length));
+  const configuredText=String(configured||"").trim().replace(/\s+/g," ").toLowerCase();
+  const events=[];
+  let runners=0,ambiguous=false,conditional=false;
+  for(const [index,part] of parts.entries()){
+    const s=part.text;
+    // Mask string arguments for operators and branching. Retain the
+    // original statement for the project's own write detector.
+    const plain=s.replace(/"(?:\\.|[^"])*"|'(?:''|[^'])*'/g,"''");
+    if(/^(?:if|elif|then|else|fi|while|for|foreach|function|switch|try|catch|trap|return|throw|break|continue|exit)\b|[{}()]/i.test(plain)&&!(ps&&index===parts.length-1&&/^exit \$LASTEXITCODE$/i.test(plain)))ambiguous=true;
+    const literal=ps&&/^['"]/.test(s);
+    const cmd=literal?"":s.replace(/^&\s+/,"").replace(/^["']([^"'\s]+)["'](?=\s|$)/,"$1").replace(/\s+/g," ");
+    const node=/^(?:(?:[a-z]:)?[^\s]*[\\/])?node(?:\.exe)?\s+/i.exec(cmd);
+    const script=node?cmd.slice(node[0].length).match(/^(?:"([^"]+)"|'([^']+)'|(\S+))/):null;
+    const file=script&&(script[1]||script[2]||script[3]);
+    const official=!!file&&/(?:^|[\\/])proverki\.mjs$/i.test(file)||/^protokol-proverki(?:\s|$)/i.test(cmd);
+    const known=official||/^(?:protokol-proverki|node(?:\.exe)?\s+--test|(?:npx\s+)?(?:vitest|jest|mocha|pytest|phpunit|rspec|ctest|tox|nox|playwright\s+test)|(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:test|t|storozha)|(?:go|cargo|dotnet|mvn|gradle|gradlew|make|mix|swift|deno)\s+test|(?:python[0-9.]*|py)(?:\.exe)?\s+-m\s+(?:unittest|pytest))(?=\s|$|\|)/i.test(cmd)||
+      !!configuredText&&(cmd.toLowerCase()===configuredText||cmd.toLowerCase().startsWith(configuredText+" "));
+    const kind=classify(s);
+    if(known){
+      runners++;
+      conditional ||= part.guard==="&&"||part.guard==="||";
+      const redirects=/(?:^|[^>])>(?!&\d)|\|\s*(?:tee(?:-object)?|set-content|out-file|add-content)\b/i.test(plain.replace(/\d?>&\d/g,""));
+      const piped=plain.includes("|");
+      const safePipe=!piped||/^[^|]+(?:\|\s*(?:Select-Object\s+-(?:Last|First)\s+\d+|Out-String|Out-Host)\s*)+$/i.test(plain);
+      const savedSummary=dialect==="summary"&&kind==="прогон"&&!!status.persistedOutputPath;
+      const partial=/^Warning: truncated output|^Could not find |^Cannot find module/im.test(text)||
+        (text.match(/^(?:#|ℹ) pass [1-9]\d*\b/gm)||[]).length>(text.match(/^(?:#|ℹ) fail 0\b/gm)||[]).length;
+      const proof=savedSummary||(!partial&&summaryCount>=runners);
+      // The final status only attests the last pipeline. An earlier
+      // conditional may have been skipped even when the shell exited 0.
+      const reached=part.guard!=="||"&&(part.guard!=="&&"||
+        (index===parts.length-1&&!piped&&codes.includes(0)&&!parts.some(x=>x.guard==="||")));
+      const valid=!failed&&!invalid&&!opaque&&!ambiguous&&reached&&safePipe&&!redirects&&
+        !/(?:^|\s)(?:--help|-h|--version|--list(?:Tests)?|--collect-only|--dry-run|--showConfig)(?:\s|$)/i.test(cmd)&&
+        !/\$\(|\$\{|[{}]/.test(cmd)&&
+        (dialect!=="summary"||kind==="прогон")&&
+        (!official||(/^✅ Проверки (?:БЫСТРЫЕ )?зелёные(?:\s|$)/mu.test(text)&&!/свидетельство не положено/iu.test(text)))&&
+        proof;
+      events.push({kind:valid?"прогон":"нет-подтверждения",index,text:s});
+      if(redirects||kind==="правка"&&!safePipe)events.push({kind:"правка",index,text:s});
+    }else if(kind==="правка") events.push({kind,index,text:s});
+    else if(kind==="прогон")events.push({kind:"нет-подтверждения",index,text:s});
+    // A single stdout cannot attribute a summary to a runner if a
+    // different pipeline could have printed it. Accept only simple
+    // silent writes, literal setup and the known status trailer.
+    if(!known){
+      const silent=ps && /^(?:(?:placeholder|''|\$\w+)\s*\|\s*)?(?:Set-Content|Add-Content|Out-File)\s+[^|;&(){}]+$/i.test(plain) &&
+        !/-PassThru\b|\$\(/i.test(s);
+      const simple=/^(?:echo|printf)\s+[^|;&(){}<>]*>\s*>?\s*[^|;&(){}<>]+$/i.test(plain)||
+        ps&&/^(?:\$\w+\s*=\s*(?:''|\d+|\$\w+)|Get-Date(?: -Format [\w:.-]+)?|exit \$LASTEXITCODE)$/i.test(plain);
+      if(!silent&&!simple)ambiguous=true;
+    }
+  }
+  if(!runners&&!events.some(x=>x.kind==="нет-подтверждения"))return null;
+  if(ambiguous||
+    runners>1&&(conditional||summaryCount!==runners||/^ok\s+\S+\s+(?:[.\d]+s|\(cached\))/m.test(text)))
+    for(const e of events)if(e.kind==="прогон")e.kind="нет-подтверждения";
+  return events;
+}
+
+export function действияКоманды(вход, корень, н) {
+  const part=command=>({...вход,tool_input:{...вход.tool_input,command}});
+  const steps=orderedChecks(вход,command=>одиночноеДействие(part(command),корень,н),н?.проверки);
+  if(!steps)return null;
+  return steps.map(x=>({...x,input:part(x.text)}));
+}
+export function видДействия(вход, корень, н) {
+  const steps=действияКоманды(вход,корень,н);
+  return steps?steps.filter(x=>x.kind!=="нет-подтверждения").at(-1)?.kind??null:одиночноеДействие(вход,корень,н);
+}
+// One append for a whole call. Ties are settled by the order of the
+// records, never by inventing later wall-clock timestamps.
+export function записатьШаги(корень,сессия,steps,код) {
+  if(!чистыйНомер(сессия)||!steps.length)return;
+  папкаСостояния(корень);
+  const когда=Date.now();
+  const data=steps.map(({kind:вид,index:шаг,text,input})=>JSON.stringify({
+    когда,вид,шаг,что:text.slice(0,400),код:вид==="правка"&&код(input,true),инструмент:input.tool_name
+  })).join("\n")+"\n";
+  appendFileSync(файлУчёта(корень,сессия),data,"utf8");
+}
+export function свежийПрогон(rows,codeOnly=false){
+  let change=-1,run=-1;
+  for(let i=0;i<rows.length;i++){
+    const row=rows[i];
+    if(row.вид==="правка"&&(!codeOnly||row.код))change=i;
+    if(row.вид==="прогон")run=i;
+    if(row.вид==="нет-подтверждения")run=-1;
+  }
+  return change<0||run>change;
 }
