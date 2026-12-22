@@ -361,10 +361,12 @@ export function orderedChecks(input, classify, configured = "", dialect = "porta
   if(quote||heredoc||blockComment)opaque=true;
   const response=input.tool_response;
   const status=response&&typeof response==="object"?response:{};
-  const codes=[status.exit_code,status.exitCode,status.code,status.metadata?.exit,status.metadata?.exit_code,status.metadata?.exitCode,status.returncode].filter(x=>x!==undefined);
+  const codes=[status,status.metadata].flatMap(m=>m?Object.entries(m)
+    .filter(([k])=>/^(?:exit|code|exit_?code|return_?code|exit_?status)$/i.test(k)).map(([,value])=>value):[]);
   const stopped=[status,status.metadata].some(m=>m&&(
     m.timed_out||m.timedOut||m.killed||m.terminated||m.aborted||m.cancelled||m.canceled||m.interrupted||m.signal||m.exit_signal||
-    m.is_error||m.isError||m.error||m.ok===false||m.success===false||m.running||m.session_id!=null||
+    m.is_error||m.isError||m.error||m.ok===false||m.success===false||m.running||m.session_id!=null||m.sessionId!=null||m.completed===false||
+    (!status.persistedOutputPath&&(m.truncated||m.output_truncated||m.isTruncated))||
     /^(?:running|pending|failed|cancel[l]?ed|aborted|interrupted|timed[_ -]?out|error|killed|terminated)$/i.test(m.status??"")
   ));
   // Only the envelope of a native string response is metadata. Never
@@ -449,6 +451,7 @@ export function orderedChecks(input, classify, configured = "", dialect = "porta
   return events;
 }
 function failedExecution(text){
+  if(/\b(?:Tests?|Test Files|Suites?):?\s+0\s+(?:passed|passing)\b|\b0 (?:tests? (?:run|passed)|passing)\b|^\s*(?:no tests (?:found|ran|collected)|tests? failed|failure\b|fatal\b|exception\b|process (?:killed|terminated|interrupted)|command (?:failed|killed|terminated|interrupted))|\b(?:exit[_ ]?(?:code|status)|return[_ ]?code)[:= ]+\s*-?[1-9]\d*/im.test(text))return true;
   return /^\s*(?:npm (?:ERR!|error\b)|ERR_PNPM_|ELIFECYCLE\b|yarn error\b|error Command failed\b|error: script\b|node: bad option|Command failed with exit code|timeout\b|interrupted\b|killed\b|terminated\b|cancel[l]?ed\b|aborted\b)|\b(?:timed out|ETIMEDOUT|SIG(?:TERM|KILL|INT)|exit status [1-9]\d*)\b/im.test(text);
 }
 
