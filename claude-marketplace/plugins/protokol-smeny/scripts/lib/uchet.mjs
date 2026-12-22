@@ -453,9 +453,9 @@ export function orderedChecks(input, classify, configured = "", dialect = "porta
 function failedExecution(text,preview=false){
   text=text.replace(/\x1b\[[\d;]*m/g,"");
   // TAP reports the test name after a positive result or a subtest header.
-  // Ignore only those title lines, never a following diagnostic.
-  text=text.replace(/^[ \t]*(?:ok[ \t]+\d+[ \t]+-[ \t]+|# Subtest:[ \t]+|✔[ \t]+)[^\r\n]*/gm,"");
-  if(/^[ \t]*(?:(?:[^\r\n:]+: ){1,2})?(?:\d+[ \t]+)?(?:Killed|Terminated|Aborted|Bus error|Segmentation fault|Illegal instruction|Floating point exception|Hangup|Quit)\b/im.test(text))return true;
+  // Mask signal names in titles only, retaining any truncation marker.
+  text=text.replace(/^[ \t]*(?:ok[ \t]+\d+[ \t]+-[ \t]+|# Subtest:[ \t]+|✔[ \t]+)[^\r\n]*/gm,line=>line.replace(/\bSIG[A-Z0-9]{2,}\b/g,"signal"));
+  if(/^[ \t]*(?:(?:[^\r\n:]+:[ \t]+){1,2})?(?:\d+[ \t]+)?(?:Killed|Terminated|Aborted|Bus error|Segmentation fault|Illegal instruction|Floating point exception|Hangup|Quit)\b/im.test(text))return true;
   for(const [,total,detail] of text.matchAll(/^Ran (\d+) tests? in [^\n]+\s+OK[ \t]*\(([^)\r\n]*)\)/gm)){
     const counts=detail.split(',').map(s=>/^(?:skipped|expected failures)=(\d+)$/.exec(s.trim()));
     if(counts.some(x=>!x)||counts.reduce((sum,x)=>sum+Number(x[1]),0)>=Number(total))return true;
