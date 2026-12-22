@@ -1832,6 +1832,7 @@ export default {
     } catch {}
 
     const выполнить = async (событие, значение, вход, допСреда) => {
+      if(событие==="PostToolUse"||событие==="UserPromptSubmit")переходСмены?.research?.(вход);
       if(событие==="PreToolUse"){
         const why=переходСмены?.protect(вход) || (await переходСмены?.retired?.(вход.session_id) ? "Контекст передан другому окну. Предметная работа здесь остановлена." : null);
         if(why)return [{код:0,stdout:JSON.stringify({hookSpecificOutput:{hookEventName:"PreToolUse",permissionDecision:"deny",permissionDecisionReason:why}}),stderr:"",мс:0,хук:{команда:"protocol-transition-state"}}];
@@ -2326,16 +2327,23 @@ export default {
         // Судим теми же именами, что и до вызова (вариантыВызова): кодовый режим — сам и по именам инструментов в коде,
         // заплатка — Edit по каждому файлу. Прежде «после» шло одним именем и сырым вводом (находка слепого ревизора 25.11).
         const варианты = вариантыВызова(папка, event.tool, event.input, true);
-        if (!варианты.some((вар) => хукиСобытия(папка, "PostToolUse", вар.имя).length) && !безПаспорта()) return;
+        if (!переходСмены?.research && !варианты.some((вар) => хукиСобытия(папка, "PostToolUse", вар.имя).length) && !безПаспорта()) return;
         const путь = await стенограмма(sid);
         if (!к.агент && безПаспорта() && (ЗАПОЛНЕНИЕ_ПОРОГА.get(sid) ?? 0) >= (окнаМоделей.get(sid)?.порог ?? порогСжатия)) {
           const snapshot = раннийСнимокOpenCode(папка, sid, ЭПОХИ_ПОРОГА.get(sid) ?? "startup", JSON.parse(рабочаяТочка(sid)));
           положитьРазово(sid, `Порог памяти превышен. Ранний резерв: ${JSON.stringify(snapshot)}. Сохрани цель, проверки и следующий шаг в ${рабочаяТочка(sid)}. Пройди скил выхода своего протокола; снимок не означает сдачу.`);
         }
         const этоЗаплатка = инструментЗаплатки(event.tool);
-        const ответИнструмента = ответClaude(event.tool, event.input, event.result, папка);
+        let ответИнструмента = ответClaude(event.tool, event.input, event.result, папка);
+        // Only a completed native webfetch supplies a document. The bridge
+        // does not expose a status for redirects, so do not claim one.
+        if(event.status==="completed"&&event.tool==="webfetch"&&typeof ответИнструмента==="string"&&ответИнструмента.trim()&&
+           !/^(?:error\b|failed\b|could not|not found|[345]\d\d\b)/i.test(ответИнструмента.trim())&&
+           !event.result?.error&&!event.result?.isError&&event.result?.ok!==false&&!event.result?.redirected&&
+           [event.result?.code,event.result?.status,event.result?.statusCode].every(x=>x==null||/^2\d\d$/.test(String(x))))
+          ответИнструмента={content:ответИнструмента,ok:true,url:event.result?.url??event.input?.url,finalUrl:event.result?.finalUrl};
         for (const вар of варианты) {
-          if (!хукиСобытия(папка, "PostToolUse", вар.имя).length) continue;
+          if (!переходСмены?.research && !хукиСобытия(папка, "PostToolUse", вар.имя).length) continue;
           const итоги = await выполнить("PostToolUse", вар.имя, {
             ...основаВхода(sid, "PostToolUse", путь),
             tool_name: вар.имя,

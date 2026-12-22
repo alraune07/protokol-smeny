@@ -11,6 +11,7 @@
  * в КАЖДОМ проекте машины. Теперь: папка проекта из окружения (CLAUDE_PROJECT_DIR приложение даёт всем хукам) —
  * и чужой проект отпускается, не касаясь ввода. Ввод читаем только в своём проекте и не дольше СРОК_ВВОДА.
  */
+import {completedSearch,recordTrial} from './lib/trial-event.mjs';
 import { безНевидимых, безНевидимыхВДереве, одноСтрока, показПути } from "./lib/chistka.mjs";
 import { dirname, resolve } from "node:path";
 import { readFileSync } from "node:fs";
@@ -20,6 +21,7 @@ import { поставитьМетку, меткаСтоит, чистыйНом�
 import { судить, звеньяКоманды, подкомандаGit, путиИнструмента } from "./lib/zamok.mjs";
 import { записатьСлово, журналВGit } from "./lib/zhurnal.mjs";
 import { видМира, правкаКода, судитьМир } from "./lib/mir.mjs";
+import { createHash } from "node:crypto";
 import { видДействия, записатьДействие, начатьХод, потребоватьДоклад, докладНужен, судитьКонецХода } from "./lib/uchet.mjs";
 import { замерХука, порогПроекта, окноПроекта, порогНедостижим, порогВзят, когдаСдана } from "./lib/porog.mjs";
 import { прочестьУчёт } from "./lib/uchet.mjs";
@@ -248,15 +250,33 @@ if (событие === "SessionStart") {
   }
   process.exit(0);
 } else if (событие === "PostToolUse") {
+  recordTrial(вход,н.корень,сессия);
   const мирный = видМира(вход);
   if (мирный) {
     /* В учёт — только ЗНАЧЕНИЯ запроса: имя поля libraryName засчитывалось за пакет «@scope/lib» (проба 28.09). */
-    записатьДействие(н.корень, сессия, мирный, Object.values(вход.tool_input || {}).map(String).join(" "));
+    let sourceHash;
+    const response=вход.tool_response;
+    if(вход.tool_name==="WebFetch"&&typeof вход.tool_input?.url==="string"&&response&&
+       !вход.error&&!response.isError&&!response.error&&response.ok!==false&&!response.redirected){
+      try{
+        const u=new URL(вход.tool_input.url);
+        const codes=[response.code,response.status,response.statusCode].filter(x=>x!=null);
+        const success=(codes.length>0||response.ok===true)&&codes.every(x=>/^2\d\d$/.test(String(x)));
+        const body=response.result??response.content;
+        const same=[response.url,response.finalUrl].every(x=>x==null||new URL(x).href===u.href);
+        if(success&&same&&typeof body==="string"&&body.trim()&&u.protocol==="https:"&&!u.username&&!u.password)
+          sourceHash=createHash("sha256").update(u.href).digest("hex");
+      }catch{ /* Not a page reference. */ }
+    }
+    записатьДействие(н.корень, сессия, мирный,
+      мирный==="мир"?String(вход.tool_name):Object.values(вход.tool_input || {}).map(String).join(" "),
+      sourceHash?{sourceHash}:{});
   } else {
     const настройки = н.ошибка ? undefined : н.настройки;
     const вид = видДействия(вход, н.корень, настройки);
     записатьДействие(н.корень, сессия, вид, вход.tool_input?.command || вход.tool_input?.file_path || вход.tool_name, {
       ...(["Edit","Write"].includes(вход.tool_name) && typeof вход.tool_input?.file_path==="string" ? {файл:вход.tool_input.file_path} : {}),
+      ...(вид==="поиск"?{verified:completedSearch(вход,н.корень)}:{}),
       код: вид === "правка" && правкаКода(вход, true),
       /* инструмент нужен «паре правок» (lib/mir.mjs): правка оболочкой в пару не входит */
       инструмент: String(вход.tool_name || ""),

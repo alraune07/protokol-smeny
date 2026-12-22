@@ -171,9 +171,19 @@ function registerWeb(input, projectRoot) {
   const start = началоХода(projectRoot, session);
   const web = мирИзЗаписиCodex({ сессия: session, cwd: input.cwd, путь: input.transcript_path });
   const since = Math.max(start, web.задание);
-  const registered = new Set(прочестьУчёт(projectRoot, session).filter(row => row.вид === "мир").map(row => row.когда));
+  if(since>start&&!прочестьУчёт(projectRoot,session).some(x=>x.вид==="поручение"&&x.когда===since))
+    записатьДействие(projectRoot,session,"поручение","Codex",{когда:since});
+  const registered = new Set(прочестьУчёт(projectRoot, session).filter(row => row.вид === "мир").map(row => row.когда+":"+(row.sourceHash||"")));
+  const byTime=new Map();
+  for(const entry of web.источники??[]){
+    if(!byTime.has(entry.когда))byTime.set(entry.когда,new Set());
+    byTime.get(entry.когда).add(entry.sourceHash);
+  }
   for (const time of new Set(web.походы)) {
-    if (time >= since && !registered.has(time)) записатьДействие(projectRoot, session, "мир", "WebSearch Codex", { когда: time });
+    if(time<since)continue;
+    for(const sourceHash of byTime.get(time)??[""])
+      if(!registered.has(time+":"+sourceHash))
+        записатьДействие(projectRoot, session, "мир", "WebSearch Codex", sourceHash?{когда:time,sourceHash}:{когда:time});
   }
 }
 
@@ -190,7 +200,7 @@ function run(input) {
   const directory = join(data, hash(process.platform === "win32" ? cwd.toLowerCase() : cwd), session);
   const snapshot = join(directory, "после-сжатия.txt");
   const transcript = typeof input.transcript_path === "string" && isAbsolute(input.transcript_path) ? input.transcript_path : null;
-  const profile = existsSync(join(cwd, ".protokol", "nastroyki.json")) ? найтиНастройки(cwd) : { есть: false };
+  const profile = найтиНастройки(cwd);
 
   if (profile.есть && !profile.ошибка && ["PreToolUse", "Stop"].includes(event)) registerWeb(input, profile.корень);
 
@@ -302,7 +312,16 @@ try {
   }
   const review = input.hook_event_name==="PreToolUse" ?
     (await import("../scripts/lib/review-pair.mjs")).release(input) : null;
-  const ordinary = review || run(input);
+  let rejection;
+  if(!review&&["PreToolUse","PostToolUse","UserPromptSubmit"].includes(input.hook_event_name)&&input.cwd&&
+    (await import("../scripts/lib/review-pair.mjs")).enrolled(input.cwd)&&!найтиНастройки(input.cwd).есть){
+    const {eventForLine}=await import("../scripts/lib/research-events.mjs");
+    for(const entry of входыПрибора(input)){
+      const why=eventForLine(entry,registerWeb);
+      if(why){rejection={hookSpecificOutput:{hookEventName:"PreToolUse",permissionDecision:"deny",permissionDecisionReason:why}};break}
+    }
+  }
+  const ordinary = review || rejection || run(input);
   if(input.hook_event_name==="SessionStart" && !input.agent_id && !process.exitCode && ordinary && ordinary.continue!==false &&
       existsSync(join(input.cwd,".protokol/nastroyki.json"))) {
     try {

@@ -29,7 +29,7 @@ import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { чистыйНомер, меткаСтоит, файлВхода, экзаменСдан } from "./sostoyanie.mjs";
 import { прочестьУчёт, докладНужен } from "./uchet.mjs";
-import { судитьМир } from "./mir.mjs";
+import { началоХода } from "./uchet.mjs";
 import { когдаСдана } from "./porog.mjs";
 import { отпечатокКода } from "./otpechatok.mjs";
 import { веткаПроекта, прочестьПакет, прочестьСвидетельство } from "./paket.mjs";
@@ -126,13 +126,18 @@ export function роли({ корень, сессия, настройки, се�
 
   let мир;
   try {
-    const правка = { tool_name: "Write", tool_input: { file_path: join(корень, "protokol-pisar-proba.ts") } };
-    мир = судитьМир(правка, корень, настройки, сессия, true);
+    // Panel is informational. Target-specific approval is evaluated by
+    // PreToolUse against the actual files, not a fictional probe target.
+    const start=началоХода(корень,сессия);
+    const rows=прочестьУчёт(корень,сессия).filter(x=>x.когда>=start);
+    const last=rows.filter(x=>x.вид==="мир").at(-1);
+    const limit=Number.isInteger(настройки?.мир_порог)&&настройки.мир_порог>0?настройки.мир_порог:5;
+    мир=!last?"нет поиска":rows.filter(x=>x.вид==="правка"&&x.код&&x.когда>last.когда).length>=limit?"правок кода уже много":null;
   } catch {
     мир = undefined;
   }
   if (мир === undefined) р.push(роль("mir", null, "учёт мира не прочитан"));
-  else if (!мир) р.push(роль("mir", true, "мир по замку в порядке"));
+  else if (!мир) р.push(роль("mir", null, "поиск был, основание проверяется перед правкой файла"));
   else {
     const причина = String(мир);
     р.push(

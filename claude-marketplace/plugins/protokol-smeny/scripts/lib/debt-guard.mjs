@@ -127,13 +127,21 @@ function audit({project,registers,previous,panel,sources,decisions=[],initial=fa
       const syntax=raw.replace(/\[\](?!\s*(?:[*_~`🟠✅⚪🔴🟡🟢❔⏳]\s*)*[\p{L}]+-?\d)/gu,(token,index)=>{
         const left=raw.slice(0,index).trimEnd();
         if(!left||/(?:[-+*•]|\d+[.)])$/u.test(left))return token;
-        if(/[=:,(`«]$/u.test(left)||/[\p{L}\d_]$/u.test(raw[index-1]))return '';
-        return covered.has(line)&&/`[^`]*$/u.test(left)&&/^[^`]*`/u.test(raw.slice(index+2))?'':token;
+        const tail=raw.slice(index+2);
+        // Keep malformed list entries. In plain prose, an empty property
+        // followed by another array identifier is a pair of examples.
+        if(!covered.has(line)&&!item.test(raw)&&/[=:]$/u.test(left)&&/^\s+(?:и|and)\s+[\p{L}_][\p{L}\d_]*\[\]\s*$/iu.test(tail))return '';
+        if(!covered.has(line)&&!item.test(raw)&&/[\p{L}\d_]$/u.test(raw[index-1])&&/^[,.;]/u.test(tail))return '';
+        if(/[=:,(«]$/u.test(left)&&/^\s*(?:$|[|.,;)}»])/u.test(tail))return '';
+        if(/[\p{L}\d_]$/u.test(raw[index-1])&&/^\s*(?:$|[|.,;)}»])/u.test(tail))return '';
+        // GFM §6.3. Two *different* inline examples do not enclose a
+        // task between them. Only an actual paired code span can hide [].
+        return covered.has(line)&&inCodeSpan(raw,index)?'':token;
       });
       const scan=/^\s*Правила:\s/iu.test(raw)
         ?syntax.replace(/`- \[[ x]\] (?:[🟠🟡] [\p{L}]+-N …|… \(улика: коммит или №\))`/gu,'')
         :syntax;
-      const markers=scan.match(/\[\s*(?:[xх~✓✔+-]\s*)?\]/giu)??[];
+      const markers=scan.match(/\[\s*(?:[x\u0445~✓✔+-]\s*)?\]/giu)??[];
       const multiple=(raw.match(/\(\s*улика\s*:/giu)??[]).length>1;
       const historical=multiple&&entries?.find(r=>r.line===line&&r.closed&&!r.proof);
       const ref=historical&&JSON.stringify([name,historical.key]);
@@ -229,6 +237,14 @@ function audit({project,registers,previous,panel,sources,decisions=[],initial=fa
   const open=[...rows.values()].filter(r=>!r.closed&&r.scope!=='internal');
   if(panel!==undefined){
     requireValue(panel.project===project&&Array.isArray(panel.open)&&Number.isSafeInteger(panel.total));
+    const closedKeys=new Set();
+    const allKeys=new Set([...rows.values()].map(r=>r.key));
+    for(const x of panel.additional??[])if(allKeys.has(x.key))issue('panel-key-conflict',{name:x.name,key:x.key});
+    for(const {name,key,scope='debt'} of panel.shownClosed??[]){
+      const k=JSON.stringify([name,key]),item=rows.get(k);
+      if(closedKeys.has(k)||!item?.closed||item.scope!==scope)issue('panel-wrong-closure',{name,key});
+      closedKeys.add(k);
+    }
     if(panel.partial!==undefined&&panel.partial!==false)issue('panel-partial');
     const expected=new Set(open.map(r=>JSON.stringify([r.name,r.key,r.scope])));
     if(panel.total!==expected.size||panel.open.length!==expected.size)issue('count-mismatch');
@@ -238,4 +254,18 @@ function audit({project,registers,previous,panel,sources,decisions=[],initial=fa
   const snapshot={schema:1,project,generation,documents,rows:[...rows.values()],retired:[...retired],signals:[...signals.keys()],active:[...active]};
   snapshot.checksum=sig(snapshot);
   return {ok:issues.length===0,issues,snapshot};
+}
+function inCodeSpan(raw,index){
+ const start=raw.lastIndexOf('|',index)+1,end=raw.indexOf('|',index);
+ raw=raw.slice(start,end<0?undefined:end);index-=start;
+ if(/\\\x60/u.test(raw))return false;
+ let open=0;
+ for(const mark of raw.matchAll(/\x60+/gu)){
+   if(mark.index+mark[0].length<=index){
+     if(!open)open=mark[0].length;
+     else if(open===mark[0].length)open=0;
+   }else if(!open)return false;
+   else if(mark[0].length===open)return true;
+ }
+ return false;
 }

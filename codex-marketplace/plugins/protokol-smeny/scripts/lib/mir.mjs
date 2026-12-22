@@ -9,7 +9,8 @@
  *     пакета — из package.json проекта (зависимости), свои пакеты рабочей области и встроенные модули Node не в счёт;
  *     package.json не нашли — требования справочника нет (иначе правка держалась бы вечно);
  *   · справочник миром не считается, мир справочником — тоже: нужны оба.
- * Выключатели в настройках проекта: "мир": false, "context7": false (у проекта нет Context7).
+ * РВ-420: для зарегистрированных проектов прежнее "мир": false больше не отменяет
+ * обязательную проверку до правки кода. "context7": false по-прежнему действует.
  * ⚠️ Требование «сперва поиск по слоям» рабочего модуля приедет с ролью поиска (очередь «е»): в плагине его пока нет.
  */
 import { existsSync, readFileSync, readdirSync } from "node:fs";
@@ -223,13 +224,15 @@ function этоПарнаяПравка(вход, корень, записи, п
  * @param {string} сессия
  * @param {boolean} пишет — замок признал действие пишущим внутри проекта
  */
-export function судитьМир(вход, корень, н, сессия, пишет) {
+export function судитьМир(вход, корень, н, сессия, пишет, учётКорень=корень) {
   if (!н || !пишет) return null;
   if (!правкаКода(вход, пишет)) return null;
-  const начало = началоХода(корень, сессия);
-  const учёт = прочестьУчёт(корень, сессия).filter((з) => з.когда >= начало);
+  const начало = началоХода(учётКорень, сессия);
+  const учёт = прочестьУчёт(учётКорень, сессия).filter((з) => з.когда >= начало);
 
-  if (н.мир !== false) {
+  // Reading, shift entry, and ordinary documents are handled above.
+  // Run the established source and Context7 checks before the evidence check.
+  {
     const порог = Number.isInteger(н.мир_порог) && н.мир_порог > 0 ? н.мир_порог : 5;
     const походы = учёт.filter((з) => з.вид === "мир");
     if (!походы.length) {
@@ -253,8 +256,11 @@ export function судитьМир(вход, корень, н, сессия, п�
       );
     }
   }
-  return null;
+  if(typeof verifyPlan!=='function')return 'ДО ПРАВКИ: недоступна проверка изученного решения';
+  return verifyPlan({root:корень,session:сессия,start:начало,events:учёт,files:целиКода(вход).map(path=>resolve(вход.tool_input?.workdir||вход.cwd||корень,path))});
 }
+
+import {checkBeforeEdit as verifyPlan} from './before-edit.mjs';
 
 /** Вид действия для учёта мира: поход в мир или справочник; null — другое. */
 export function видМира(вход) {

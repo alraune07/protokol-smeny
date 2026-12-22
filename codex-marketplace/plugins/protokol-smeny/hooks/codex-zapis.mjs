@@ -188,6 +188,7 @@ export function мирИзЗаписиCodex({ сессия, cwd, подходи�
     if (размер > длина) строки.shift();
     let задание = 0;
     const походы = [];
+    const источники = [];
     for (const строка of строки) {
       if (!строка.includes('"item_completed"') || !/"(?:UserMessage|web\.search)"/.test(строка)) continue;
       let з;
@@ -196,14 +197,32 @@ export function мирИзЗаписиCodex({ сессия, cwd, подходи�
       const когда = Date.parse(з.timestamp);
       if (з.type !== "event_msg" || п?.type !== "item_completed" || п.thread_id !== сессия || !когда) continue;
       const элемент = п.item;
-      if (элемент?.type === "Extension" && элемент.kind === "web.search" && элемент.action?.type) походы.push(когда);
+      if (элемент?.type === "Extension" && элемент.kind === "web.search" && элемент.action?.type) {
+        походы.push(когда);
+        const action=элемент.action;
+        if (["openPage","findInPage"].includes(action.type) && typeof action.url==="string") {
+          try {
+            const u=new URL(action.url);
+            // Codex exposes a result reference, not an HTTP response.
+            const confirmed=x=>!x?.error&&x?.ok!==false&&!x?.redirected&&
+              [x?.finalUrl,x?.final_url,x?.responseURL].every(y=>y==null||new URL(y).href===u.href)&&
+              [x?.code,x?.status,x?.statusCode].every(y=>y==null||y==='completed'||/^2\d\d$/.test(String(y)));
+            const result=confirmed(элемент)&&confirmed(action)&&Array.isArray(элемент.results)&&элемент.results.some(r=>
+              r?.type==="text_result"&&r.url===u.href&&confirmed(r)&&
+              typeof r.snippet==="string"&&r.snippet.trim()&&
+              !/^(?:error\b|failed\b|could not|not found|redirect|moved permanently|[345]\d\d\b)/i.test(r.snippet.trim()));
+            if(result&&!элемент.error&&элемент.ok!==false&&u.protocol==="https:"&&!u.username&&!u.password)
+              источники.push({когда,sourceHash:createHash("sha256").update(u.href).digest("hex")});
+          } catch { /* No verified source for a non-URL event. */ }
+        }
+      }
       if (элемент?.type !== "UserMessage" || !Array.isArray(элемент.content)) continue;
       const текст = элемент.content.filter((ч) => ч.type === "text").map((ч) => ч.text).join(" ").trim();
       const служебное = /^<(?:hook_prompt|codex_delegation|cross-session-message|environment_context)\b/i.test(текст);
       if (служебное || (текст ? !подходитЗадание(текст) : !элемент.content.some((ч) => /image/i.test(ч.type)))) continue;
       задание = Math.max(задание, когда);
     }
-    return { задание, походы };
+    return источники.length ? { задание, походы, источники } : { задание, походы };
   } catch {
     return пусто;
   } finally {

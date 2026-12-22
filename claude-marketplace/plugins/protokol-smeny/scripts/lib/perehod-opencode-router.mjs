@@ -1,6 +1,7 @@
 /** Реактивный переход родного профиля OpenCode: только после durable execution.succeeded. */
 import { lineage } from "./continuity.mjs";
 import { join } from "node:path";
+import { eventForLine } from "./research-events.mjs";
 import { release as checkPackage } from "./review-pair.mjs";
 import { createHash } from "node:crypto";
 import { realpathSync, readdirSync } from "node:fs";
@@ -172,10 +173,13 @@ export function роутерПереходаOpenCode(ctx, directory, { projectTr
       }
       return false;
     },
+    research(input){return eventForLine({...input,cwd});},
     protect(input){
       // Some project bridges replace the generic entry hook. Check before dispatch.
       const refusal=checkPackage({...input,cwd})?.hookSpecificOutput?.permissionDecisionReason;
       if(refusal)return refusal;
+      const early=eventForLine({...input,cwd});
+      if(early)return early;
       return профильOpenCode(cwd,{projectTrusted})&&пишетВСостояниеПерехода(input,cwd)?"Папку состояния автосмены пишут только её штатные приборы; квитанции и резервирование не являются заметками агента.":null;},
     async beginStart(id, reason) {
       if (!policy() || !valid(id)) return null;
