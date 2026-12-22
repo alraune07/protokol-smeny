@@ -452,6 +452,10 @@ export function orderedChecks(input, classify, configured = "", dialect = "porta
 }
 function failedExecution(text,preview=false){
   text=text.replace(/\x1b\[[\d;]*m/g,"");
+  for(const [,total,detail] of text.matchAll(/^Ran (\d+) tests? in [^\n]+\s+OK[ \t]*\(([^)\r\n]*)\)/gm)){
+    const counts=detail.split(',').map(s=>/^(?:skipped|expected failures)=(\d+)$/.exec(s.trim()));
+    if(counts.some(x=>!x)||counts.reduce((sum,x)=>sum+Number(x[1]),0)>=Number(total))return true;
+  }
   if(!preview&&/(?:обрезан[аоы]? хуком|вывод (?:обрезан|усеч[её]н|сокращ[её]н)|часть вывода пропущена|(?:^|[\[(…])\s*(?:обрезано|усечено|truncated)|\b(?:output|lines?|tokens?|characters?) (?:was )?(?:truncated|omitted)\b)/imu.test(text))return true;
   if(/\b(?:KeyboardInterrupt|InterruptedError|CancelledError|TimeoutError|SystemExit|(?:running|started) in (?:the )?background|terminated unexpectedly|received signal|caught signal)\b/i.test(text))return true;
   if(/\bSIG[A-Z0-9]{2,}\b/.test(text)||/\b(?:exited with signal|terminated by|killed by|waiting for (?:file |code )?changes|watch mode|watching for|press (?:h|q|enter|any key) to|still running|in progress|execution (?:failed|aborted|interrupted)|segmentation fault|core dumped|out of memory|no tests? (?:executed|discovered|selected))\b/im.test(text))return true;
