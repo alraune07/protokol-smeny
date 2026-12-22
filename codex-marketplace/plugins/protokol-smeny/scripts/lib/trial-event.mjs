@@ -57,7 +57,7 @@ export function completedSearch(input,root){
     r.ok!==true&&!(typeof r.stdout==='string'&&r.interrupted===false&&r.stderr==='')))return false;
  const c=String(input.tool_input?.command??'').trim();
  const m=/^node(?:\.exe)?[ \t]+(?:"([^"\r\n$]+)"|'([^'\r\n]+)'|([^\s"'`$]+))[ \t]+(?:"([^"\r\n]+)"|'([^'\r\n]+)'|([^\s"']+))$/iu.exec(c);
- if(!m||!isAbsolute(root??''))return false;
+ if(!m||!isAbsolute(root??'')||(m[6]&&!/^[\p{L}\p{N}_][\p{L}\p{N}_.-]*$/u.test(m[6])))return false;
  const query=(m[4]??m[5]??m[6]).trim();
  if(!/[\p{L}\p{N}]/u.test(query)||query.startsWith('-')||/[;&|<>`$]/u.test(query))return false;
  try{

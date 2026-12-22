@@ -101,6 +101,8 @@ function panelData(cfg,project,dir){
  const file=join(folder,id+".json");
  if(!existsSync(file))return;
  const raw=readFile(file),data=JSON.parse(raw);
+ requireValue(typeof data.sobrano==="string"&&/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/u.test(data.sobrano)&&
+    Number.isFinite(Date.parse(data.sobrano))&&new Date(data.sobrano.slice(0,10)+"T00:00:00Z").toISOString().slice(0,10)===data.sobrano.slice(0,10));
  requireValue(data.liniya===id&&Array.isArray(data.istochniki));
  const panel={project,total:0,open:[],partial:!data.istochniki.length||data.istochniki.some(x=>x.ok!==true)};
  panel.closed={}; const counts={debt:0,defect:0},states=new Map();
