@@ -378,7 +378,7 @@ export function orderedChecks(input, classify, configured = "", dialect = "porta
   if(typeof response==="string"&&/^Exit code: 0\r?\nWall time: [^\r\n]+\r?\nOutput:\r?\n/.test(response))codes.push(0);
   const content=Array.isArray(status.content)?status.content.filter(x=>x?.type==="text").map(x=>x.text).join("\n"):status.content;
   const text=(typeof response==="string"?response:[...new Set([status.stdout,status.output,content,status.stderr].filter(x=>typeof x==="string").map(s=>s.trim()))].join("\n")).replace(/\x1b\[[\d;]*m/g,"");
-  const failed=stopped||input.timed_out||input.timedOut||input.interrupted||input.cancelled||input.error||input.is_error||input.isError||codes.some(x=>x!==0)||failedExecution(text);
+  const failed=stopped||input.timed_out||input.timedOut||input.interrupted||input.cancelled||input.error||input.is_error||input.isError||codes.some(x=>x!==0)||failedExecution(text,savedFile);
   const summaryCount=Math.max(...[/✅ Проверки (?:БЫСТРЫЕ )?зелёные/gu,/^(?:#|ℹ) pass [1-9]\d*\b/gm,/^\s*Test Files\s+[1-9]\d*\s+passed/gm,/^\s*Tests:?\s+[1-9]\d*\s+passed/gm,/^\s*(?:=+\s*)?[1-9]\d* (?:passed|passing)\b/gm,/^Ran [1-9]\d* tests? in [^\n]+\s+OK\b/gm,/^ok[ \t]+(?![^\r\n]*\[(?:no tests to run|no test files|no tests)\])\S+[ \t]+(?:\d+(?:\.\d+)?s|\(cached\))(?=[ \t]|$)/gm].map(re=>(text.match(re)||[]).length));
   const configuredText=String(configured||"").trim().replace(/\s+/g," ").toLowerCase();
   const events=[];
@@ -450,9 +450,10 @@ export function orderedChecks(input, classify, configured = "", dialect = "porta
     for(const e of events)if(e.kind==="прогон")e.kind="нет-подтверждения";
   return events;
 }
-function failedExecution(text){
+function failedExecution(text,preview=false){
   text=text.replace(/\x1b\[[\d;]*m/g,"");
-  if(/\b(?:KeyboardInterrupt|InterruptedError|CancelledError|TimeoutError|SystemExit|(?:tokens?|characters?|lines?) truncated|output (?:was )?(?:truncated|omitted)|(?:running|started) in (?:the )?background|terminated unexpectedly|received signal|caught signal)\b/i.test(text))return true;
+  if(!preview&&/(?:обрезан[аоы]? хуком|вывод (?:обрезан|усеч[её]н|сокращ[её]н)|часть вывода пропущена|(?:^|[\[(…])\s*(?:обрезано|усечено|truncated)|\b(?:output|lines?|tokens?|characters?) (?:was )?(?:truncated|omitted)\b)/imu.test(text))return true;
+  if(/\b(?:KeyboardInterrupt|InterruptedError|CancelledError|TimeoutError|SystemExit|(?:running|started) in (?:the )?background|terminated unexpectedly|received signal|caught signal)\b/i.test(text))return true;
   if(/\bSIG[A-Z0-9]{2,}\b/.test(text)||/\b(?:exited with signal|terminated by|killed by|waiting for (?:file |code )?changes|watch mode|watching for|press (?:h|q|enter|any key) to|still running|in progress|execution (?:failed|aborted|interrupted)|segmentation fault|core dumped|out of memory|no tests? (?:executed|discovered|selected))\b/im.test(text))return true;
   if(/^\s*(?:Process running with session ID|Error:|Traceback \(|No tests found|(?:#|ℹ) (?:pass|tests) 0\b|0 passed\b|[1-9]\d* errors?\b|not ok \d|(?:#|ℹ) (?:fail|cancelled) [1-9]|FAILED\b|❌|🔴 Проверки)/im.test(text))return true;
   if(/\b[1-9]\d* (?:errors?|fail(?:ed|ing|ures?)?|cancelled|aborted|timed out)\b|\b(?:failures?|errors?):\s*[1-9]|\bRan 0 tests?\b|(?:Exit code:|exited with code)\s*-?[1-9]\d*\b|^\s*(?:Unhandled Error|FAIL(?:ED)?\b|✖|× |ERROR\b|Bail out!|panic:)/im.test(text))return true;
