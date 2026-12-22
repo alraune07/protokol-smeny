@@ -365,7 +365,9 @@ export function orderedChecks(input, classify, configured = "", dialect = "porta
   const savedFile=dialect==="summary"&&typeof status.persistedOutputPath==="string"&&status.persistedOutputPath.trim().length>0;
   const codes=[status,status.metadata].flatMap(m=>m?Object.entries(m)
     .filter(([k])=>/^(?:exit|code|exit_?code|return_?code|exit_?status)$/i.test(k)).map(([,value])=>value):[]);
-  const stopped=[status,status.metadata].some(m=>m&&(
+  const background=m=>m&&Object.entries(m).some(([k,v])=>v!=null&&v!==false&&/^(?:runinbackground|background(?:ed|taskid|id)?|taskid|jobid|async|pending|inprogress|isrunning|isbackground|isasync)$/i.test(k.replaceAll("_","")));
+  const stopped=background(input.tool_input)||[status,status.metadata].some(m=>m&&(
+    background(m)||
     m.timed_out||m.timedOut||m.killed||m.terminated||m.aborted||m.cancelled||m.canceled||m.interrupted||m.signal||m.exit_signal||
     m.is_error||m.isError||m.error||m.ok===false||m.success===false||m.running||m.session_id!=null||m.sessionId!=null||m.completed===false||
     (!savedFile&&(m.persistedOutputPath||m.truncated||m.output_truncated||m.outputTruncated||m.isTruncated||m.is_truncated))||
@@ -450,6 +452,7 @@ export function orderedChecks(input, classify, configured = "", dialect = "porta
 }
 function failedExecution(text){
   text=text.replace(/\x1b\[[\d;]*m/g,"");
+  if(/\b(?:KeyboardInterrupt|InterruptedError|CancelledError|TimeoutError|SystemExit|(?:tokens?|characters?|lines?) truncated|output (?:was )?(?:truncated|omitted)|(?:running|started) in (?:the )?background|terminated unexpectedly|received signal|caught signal)\b/i.test(text))return true;
   if(/\bSIG[A-Z0-9]{2,}\b/.test(text)||/\b(?:exited with signal|terminated by|killed by|waiting for (?:file |code )?changes|watch mode|watching for|press (?:h|q|enter|any key) to|still running|in progress|execution (?:failed|aborted|interrupted)|segmentation fault|core dumped|out of memory|no tests? (?:executed|discovered|selected))\b/im.test(text))return true;
   if(/^\s*(?:Process running with session ID|Error:|Traceback \(|No tests found|(?:#|ℹ) (?:pass|tests) 0\b|0 passed\b|[1-9]\d* errors?\b|not ok \d|(?:#|ℹ) (?:fail|cancelled) [1-9]|FAILED\b|❌|🔴 Проверки)/im.test(text))return true;
   if(/\b[1-9]\d* (?:errors?|fail(?:ed|ing|ures?)?|cancelled|aborted|timed out)\b|\b(?:failures?|errors?):\s*[1-9]|\bRan 0 tests?\b|(?:Exit code:|exited with code)\s*-?[1-9]\d*\b|^\s*(?:Unhandled Error|FAIL(?:ED)?\b|✖|× |ERROR\b|Bail out!|panic:)/im.test(text))return true;
