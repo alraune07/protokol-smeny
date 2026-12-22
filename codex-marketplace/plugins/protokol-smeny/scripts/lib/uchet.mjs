@@ -361,12 +361,14 @@ export function orderedChecks(input, classify, configured = "", dialect = "porta
   if(quote||heredoc||blockComment)opaque=true;
   const response=input.tool_response;
   const status=response&&typeof response==="object"?response:{};
+  // Only the summary writer actually reads the saved file during classify().
+  const savedFile=dialect==="summary"&&typeof status.persistedOutputPath==="string"&&status.persistedOutputPath.trim().length>0;
   const codes=[status,status.metadata].flatMap(m=>m?Object.entries(m)
     .filter(([k])=>/^(?:exit|code|exit_?code|return_?code|exit_?status)$/i.test(k)).map(([,value])=>value):[]);
   const stopped=[status,status.metadata].some(m=>m&&(
     m.timed_out||m.timedOut||m.killed||m.terminated||m.aborted||m.cancelled||m.canceled||m.interrupted||m.signal||m.exit_signal||
     m.is_error||m.isError||m.error||m.ok===false||m.success===false||m.running||m.session_id!=null||m.sessionId!=null||m.completed===false||
-    (!status.persistedOutputPath&&(m.truncated||m.output_truncated||m.isTruncated))||
+    (!savedFile&&(m.persistedOutputPath||m.truncated||m.output_truncated||m.outputTruncated||m.isTruncated||m.is_truncated))||
     /^(?:running|pending|failed|cancel[l]?ed|aborted|interrupted|timed[_ -]?out|error|killed|terminated)$/i.test(m.status??"")
   ));
   // Only the envelope of a native string response is metadata. Never
@@ -403,7 +405,7 @@ export function orderedChecks(input, classify, configured = "", dialect = "porta
       const piped=plain.includes("|");
       // Only our official checker emits a self-contained terminal verdict.
       const safePipe=!piped||(ps&&official&&/^[^|]+\|\s*Select-Object\s+-Last\s+[1-9]\d*$/i.test(plain));
-      const savedSummary=dialect==="summary"&&kind==="прогон"&&!!status.persistedOutputPath;
+      const savedSummary=savedFile&&kind==="прогон";
       const partial=/^Warning: truncated output|^Could not find |^Cannot find module/im.test(text)||
         (text.match(/^(?:#|ℹ) pass [1-9]\d*\b/gm)||[]).length>(text.match(/^(?:#|ℹ) fail 0\b/gm)||[]).length;
       const wrapperFailed=failedExecution(text);
@@ -451,7 +453,7 @@ export function orderedChecks(input, classify, configured = "", dialect = "porta
   return events;
 }
 function failedExecution(text){
-  if(/\b(?:Tests?|Test Files|Suites?):?\s+0\s+(?:passed|passing)\b|\b0 (?:tests? (?:run|passed)|passing)\b|^\s*(?:no tests (?:found|ran|collected)|tests? failed|failure\b|fatal\b|exception\b|process (?:killed|terminated|interrupted)|command (?:failed|killed|terminated|interrupted))|\b(?:exit[_ ]?(?:code|status)|return[_ ]?code)[:= ]+\s*-?[1-9]\d*/im.test(text))return true;
+  if(/\b(?:Tests?|Test Files|Suites?):?\s+0\s+(?:passed|passing)\b|\b0 (?:tests? (?:run|passed)|passing)\b|^\s*(?:no tests (?:found|ran|collected)|tests? failed|failure\b|fatal\b|exception\b|process (?:killed|terminated|interrupted)|command (?:failed|killed|terminated|interrupted))|\b(?:exit(?:ed with)?[_ ]?(?:code|status)|return[_ ]?code)[:= ]+\s*-?[1-9]\d*/im.test(text))return true;
   return /^\s*(?:npm (?:ERR!|error\b)|ERR_PNPM_|ELIFECYCLE\b|yarn error\b|error Command failed\b|error: script\b|node: bad option|Command failed with exit code|timeout\b|interrupted\b|killed\b|terminated\b|cancel[l]?ed\b|aborted\b)|\b(?:timed out|ETIMEDOUT|SIG(?:TERM|KILL|INT)|exit status [1-9]\d*)\b/im.test(text);
 }
 
