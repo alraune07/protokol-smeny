@@ -374,7 +374,7 @@ export function orderedChecks(input, classify, configured = "", dialect = "porta
   const summaryCount=Math.max(...[/✅ Проверки (?:БЫСТРЫЕ )?зелёные/gu,/^(?:#|ℹ) pass [1-9]\d*\b/gm,/^\s*Test Files\s+[1-9]\d*\s+passed/gm,/^\s*Tests:?\s+[1-9]\d*\s+passed/gm,/^\s*(?:=+\s*)?[1-9]\d* (?:passed|passing)\b/gm,/^Ran [1-9]\d* tests? in [^\n]+\s+OK\b/gm,/^ok\s+\S+\s+(?:[.\d]+s|\(cached\))/gm].map(re=>(text.match(re)||[]).length));
   const configuredText=String(configured||"").trim().replace(/\s+/g," ").toLowerCase();
   const events=[];
-  let runners=0,ambiguous=false,conditional=false;
+  let runners=0,ambiguous=false;
   for(const [index,part] of parts.entries()){
     const s=part.text;
     // Mask string arguments for operators and branching. Retain the
@@ -392,7 +392,6 @@ export function orderedChecks(input, classify, configured = "", dialect = "porta
     const kind=classify(s);
     if(known){
       runners++;
-      conditional ||= part.guard==="&&"||part.guard==="||";
       const redirects=/(?:^|[^>])>(?!&\d)|\|\s*(?:tee(?:-object)?|set-content|out-file|add-content)\b/i.test(plain.replace(/\d?>&\d/g,""));
       const piped=plain.includes("|");
       // Only our official checker emits a self-contained terminal verdict.
@@ -427,8 +426,9 @@ export function orderedChecks(input, classify, configured = "", dialect = "porta
     }
   }
   if(!runners&&!events.some(x=>x.kind==="нет-подтверждения"))return null;
-  if(ambiguous||
-    runners>1&&(conditional||summaryCount!==runners||/^ok\s+\S+\s+(?:[.\d]+s|\(cached\))/m.test(text)))
+  // There is no per-process output boundary in a combined tool result.
+  // Two summaries can belong to one process or duplicate stdout and output.
+  if(ambiguous||runners>1)
     for(const e of events)if(e.kind==="прогон")e.kind="нет-подтверждения";
   return events;
 }
