@@ -361,13 +361,18 @@ export function orderedChecks(input, classify, configured = "", dialect = "porta
   if(quote||heredoc||blockComment)opaque=true;
   const response=input.tool_response;
   const status=response&&typeof response==="object"?response:{};
-  const codes=[status.exit_code,status.exitCode,status.code,status.metadata?.exit].filter(x=>x!=null);
+  const codes=[status.exit_code,status.exitCode,status.code,status.metadata?.exit,status.metadata?.exit_code,status.metadata?.exitCode,status.returncode].filter(x=>x!==undefined);
+  const stopped=[status,status.metadata].some(m=>m&&(
+    m.timed_out||m.timedOut||m.killed||m.terminated||m.aborted||m.cancelled||m.canceled||m.interrupted||m.signal||m.exit_signal||
+    m.is_error||m.isError||m.error||m.ok===false||m.success===false||m.running||m.session_id!=null||
+    /^(?:running|pending|failed|cancel[l]?ed|aborted|interrupted|timed[_ -]?out|error|killed|terminated)$/i.test(m.status??"")
+  ));
   // Only the envelope of a native string response is metadata. Never
   // infer an exit status from a line in stdout or a nested log.
   if(typeof response==="string"&&/^Exit code: 0\r?\nWall time: [^\r\n]+\r?\nOutput:\r?\n/.test(response))codes.push(0);
   const content=Array.isArray(status.content)?status.content.filter(x=>x?.type==="text").map(x=>x.text).join("\n"):status.content;
   const text=(typeof response==="string"?response:[...new Set([status.stdout,status.output,content,status.stderr].filter(x=>typeof x==="string").map(s=>s.trim()))].join("\n")).replace(/\x1b\[[\d;]*m/g,"");
-  const failed=input.error||input.is_error||input.isError||status.error||status.isError||status.is_error||status.interrupted||status.success===false||status.ok===false||
+  const failed=stopped||input.timed_out||input.timedOut||input.interrupted||input.cancelled||input.error||input.is_error||input.isError||status.error||status.isError||status.is_error||status.interrupted||status.success===false||status.ok===false||
     status.session_id!=null||codes.some(x=>x!==0)||/^(?:Exit code:\s*[1-9]|Process exited with code [1-9]|not ok \d|(?:#|ℹ) (?:fail|cancelled) [1-9]|FAILED\b|❌|🔴 Проверки)/im.test(text)||
     /\b[1-9]\d* failed\b|^\s*(?:Process running with session ID|Error:|Traceback \(|No tests found|(?:#|ℹ) (?:pass|tests) 0\b|0 passed\b|\d+ errors?\b)/im.test(text);
   const invalid=/\b[1-9]\d* (?:errors?|fail(?:ed|ing|ures?)?|cancelled|aborted|timed out)\b|\b(?:failures?|errors?):\s*[1-9]|\bRan 0 tests?\b|(?:Exit code:|exited with code)\s*-?[1-9]\d*\b|^\s*(?:Unhandled Error|FAIL(?:ED)?\b|✖|× |ERROR\b|Bail out!|panic:)/im.test(text);
@@ -399,7 +404,7 @@ export function orderedChecks(input, classify, configured = "", dialect = "porta
       const savedSummary=dialect==="summary"&&kind==="прогон"&&!!status.persistedOutputPath;
       const partial=/^Warning: truncated output|^Could not find |^Cannot find module/im.test(text)||
         (text.match(/^(?:#|ℹ) pass [1-9]\d*\b/gm)||[]).length>(text.match(/^(?:#|ℹ) fail 0\b/gm)||[]).length;
-      const wrapperFailed=/^\s*(?:npm (?:ERR!|error\b)|ERR_PNPM_|ELIFECYCLE\b|yarn error\b|error Command failed\b|error: script\b|node: bad option|Command failed with exit code)/im.test(text);
+      const wrapperFailed=failedExecution(text);
       const proof=!wrapperFailed&&(savedSummary||(!partial&&summaryCount>=runners));
       // The final status only attests the last pipeline. An earlier
       // conditional may have been skipped even when the shell exited 0.
@@ -442,6 +447,9 @@ export function orderedChecks(input, classify, configured = "", dialect = "porta
   if(ambiguous||runners>1)
     for(const e of events)if(e.kind==="прогон")e.kind="нет-подтверждения";
   return events;
+}
+function failedExecution(text){
+  return /^\s*(?:npm (?:ERR!|error\b)|ERR_PNPM_|ELIFECYCLE\b|yarn error\b|error Command failed\b|error: script\b|node: bad option|Command failed with exit code|timeout\b|interrupted\b|killed\b|terminated\b|cancel[l]?ed\b|aborted\b)|\b(?:timed out|ETIMEDOUT|SIG(?:TERM|KILL|INT)|exit status [1-9]\d*)\b/im.test(text);
 }
 
 export function действияКоманды(вход, корень, н) {
