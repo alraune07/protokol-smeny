@@ -42,8 +42,9 @@ function sameFullWorkspace(from, to, sameID=false) {
 
 // Source may acquire its own display directory between the ticket and B's first hook.
 function matchesTicket(a,ticket) {
+  if(a.id!==ticket.sourceID || a.cwd!==ticket.cwd)return false;
   if(a.permissionsFingerprint===ticket.permissionsFingerprint)return true;
-  if(ticket.mode!=="context"||a.id!==ticket.sourceID||a.cwd!==ticket.cwd||a.runtimeWorkspaceRoots?.length!==2)return false;
+  if(ticket.mode!=="context"||a.runtimeWorkspaceRoots?.length!==2)return false;
   const from={...a,runtimeWorkspaceRoots:[a.cwd],permissionsFingerprint:ticket.permissionsFingerprint};
   return sameFullWorkspace(from,a,true);
 }
