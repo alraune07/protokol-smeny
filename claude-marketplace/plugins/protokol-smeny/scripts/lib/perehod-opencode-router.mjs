@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { eventForLine } from "./research-events.mjs";
 import { release as checkPackage } from "./review-pair.mjs";
 import { createHash } from "node:crypto";
-import { realpathSync, readdirSync } from "node:fs";
+import { realpathSync, readdirSync, statSync } from "node:fs";
 import { профильOpenCode, роднойСтартOpenCode, свидетельстваOpenCode, работаOpenCode, свежестьСдачиOpenCode, пишетВСостояниеПерехода } from "./perehod-opencode-profiles.mjs";
 import { папкаСостояния, записатьСостояние } from "./sostoyanie.mjs";
 import { обычныйJSON } from "./perehod-portable.mjs";
@@ -17,6 +17,39 @@ import { инструкцияКонтекста, передачаКонтекс�
 const valid = id => typeof id === "string" && /^ses_[A-Za-z0-9]{1,75}$/.test(id);
 export function роутерПереходаOpenCode(ctx, directory, { projectTrusted = false, proofs = свидетельстваOpenCode, policyFor = политикаПерехода, nativeStartFor = роднойСтартOpenCode } = {}) {
   const cwd = realpathSync.native(directory);
+  // A temporarily missing sender cannot erase a cancellation we have seen.
+  const returnedHere=new Map(),seenStops=new Map(),seenRequests=new Map(),undated=new Map();
+  // Store only observed boundaries, never message text. Immutable timestamps
+  // avoid lowering a newer boundary when two hook processes overlap.
+  function remember(map,id,at=0){
+    if(!valid(id))return 0;
+    const directory=папкаСостояния(cwd);
+    const prefix="handoff-"+(map===seenStops?"stop-":"request-")+createHash("sha256").update(id).digest("hex")+"-";
+    let last=map.get(id)??0;
+    for(const name of readdirSync(directory)){
+      if(!name.startsWith(prefix))continue;
+      const match=/^([1-9][0-9]{0,15})\.json$/.exec(name.slice(prefix.length));
+      if(!match)continue;
+      const value=Number(match[1]);
+      if(Number.isSafeInteger(value))last=Math.max(last,value);
+    }
+    if(Number.isSafeInteger(at)&&at>last){
+      last=at;
+      map.set(id,last);
+      записатьСостояние(join(directory,prefix+last+".json"),"{}\n");
+    }
+    if(last>0)map.set(id,last);
+    return last;
+  }
+  function eventTime(at,id,kind,row,position){
+    if(Number.isSafeInteger(at)&&at>0)return at;
+    // The first observation is a conservative boundary for a missing timestamp.
+    // Never let an undated event mask a known newer timestamp.
+    const key=JSON.stringify([id,kind,row?.id??position]);
+    const signature=createHash("sha256").update(JSON.stringify([row?.type,row?.content,row?.error])).digest('hex');
+    if(undated.get(key)?.signature!==signature)undated.set(key,{signature,at:Date.now()});
+    return undated.get(key).at;
+  }
   const policy = () => {
     return профильOpenCode(cwd, { projectTrusted }) ? policyFor(cwd, "opencode") : null;
   };
@@ -57,7 +90,16 @@ export function роутерПереходаOpenCode(ctx, directory, { projectTr
   async function returnUnused(record) {
     const saved=await хранилищеПереходов(cwd).write(record.key,record,
       {returnUnclaimed:true,expectedExitAt:record.exitAt});
-    return saved?.phase==="returned";
+    if(saved?.phase!=="returned")return false;
+    // The local check may itself write a return after the owner's request.
+    // Only the exact receipt observed here can use the live sender boundary.
+    if(record.phase==="entered" && record.firstToolPending===true &&
+       saved.sourceID===record.sourceID && saved.successorID===record.successorID &&
+       saved.exitAt===record.exitAt && saved.key===record.key){
+      const path=join(папкаСостояния(cwd),"perehod-"+record.key+".json");
+      returnedHere.set(record.key,statSync(path).mtimeMs);
+    }
+    return true;
   }
   async function entry(id,canDeliver=true,deliver=null) {
     if (!policy() || !valid(id)) return null;
@@ -138,6 +180,114 @@ export function роутерПереходаOpenCode(ctx, directory, { projectTr
       return accepted?.reason==="notice-delivery"?"returned":accepted?.notice&&accepted.action==="done"?"sent":null;
     },
     async retired(id,sourceOnly=false) {
+      // Preserve eligibility, late cancellation, acknowledgement and duplicate
+      // suppression. A genuine local user message releases tool use only.
+      const retired=await this.trackTransfer(id,sourceOnly);
+      if(sourceOnly || !retired)return retired;
+      try{
+        const info=await ctx.session.get({sessionID:id});
+        if(info?.id!==id || info.parentID || realpathSync.native(info.location.directory)!==cwd)return true;
+        cancelledAt(info,null);
+        const messages=await ctx.session.context({sessionID:id});
+        const firstUser=messages.find(m=>m.type==="user");
+        const realRequest=row=>row.type==="user" && row.content?.some(part=>
+            part.type==="text" && !part.synthetic && typeof part.text==="string" && part.text.trim() &&
+            !/^(?:This is an app-generated request|Stop hook feedback:|<hook_prompt)/i.test(part.text.trim()));
+        function forgetRemoved(id,rows,kind){
+          for(const k of undated.keys()){
+            const [sid,field,index]=JSON.parse(k);
+            if(id!==sid || field!==kind || !Number.isInteger(index))continue;
+            const r=rows[index];
+            if(!r || r.id!=null || (kind==="error"
+              ? r.type!=="assistant" || !r.error || (Number.isSafeInteger(r.time?.completed??r.time?.created) && (r.time?.completed??r.time?.created)>0)
+              : !realRequest(r) || (Number.isSafeInteger(r.time?.created) && r.time.created>0)))undated.delete(k);
+          }
+        }
+        function cancelledAt(session,rows){
+          if(rows)forgetRemoved(session.id,rows,"error");
+          let last=seenStops.get(session.id)??0;
+          for(const [field,at] of [['cancelledAt',session.cancelledAt],['time.cancelled',session.time?.cancelled]]){
+            if(at==null || (Number.isSafeInteger(at)&&at>0))
+              undated.delete(JSON.stringify([session.id,field,session.id]));
+            if(at!=null)last=Math.max(last,eventTime(at,session.id,field,session,0));
+          }
+          const stopped=["cancelled","aborted","interrupted"].includes(session.outcome);
+          const when=session.cancelledAt??session.time?.cancelled??session.time?.idle;
+          // A new episode must not reuse the previous undated cancellation.
+          if(!stopped || (Number.isSafeInteger(when)&&when>0))
+            undated.delete(JSON.stringify([session.id,'outcome',session.id]));
+          if(stopped)last=Math.max(last,eventTime(when,session.id,'outcome',session,0));
+          for(const [index,row] of (rows??[]).entries())if(row.type==="assistant"&&row.error)
+            last=Math.max(last,eventTime(row.time?.completed??row.time?.created,session.id,'error',row,index));
+          last=remember(seenStops,session.id,last);
+          return last;
+        }
+        function sourceBoundary(sender,rows){
+          forgetRemoved(sender.id,rows,"request");
+          let last=seenRequests.get(sender.id)??0;
+          for(const [index,row] of rows.entries())if(realRequest(row))
+            last=Math.max(last,eventTime(row.time?.created,sender.id,'request',row,index));
+          last=Math.max(last,seenRequests.get(sender.id)??0);
+          last=remember(seenRequests,sender.id,last);
+          return Math.max(last,cancelledAt(sender,rows));
+        }
+        // A sender may go offline before the recipient first reads it.
+        // Observe local requests in the same cache as remote requests, but do
+        // not compare the owner's own message to itself.
+        sourceBoundary(info,messages);
+        let revoked=cancelledAt(info,messages);
+        if(await this.trackTransfer(id,true)){
+          const folder=папкаСостояния(cwd);
+          const sent=readdirSync(folder).filter(n=>/^perehod-[0-9a-f]{64}\.json$/.test(n))
+            .map(n=>обычныйJSON(join(folder,n),16384))
+            .filter(r=>r?.client==="opencode" && r.mode==="context" && r.cwd===cwd && r.sourceID===id &&
+              ["creating","created","prompted","entered","failed"].includes(r.phase));
+          const old=info.metadata?.protocolTransfer?.sourceID;
+          if(old && valid(old)){
+            revoked=Math.max(revoked,remember(seenStops,old),remember(seenRequests,old));
+            const prior=await ctx.session.get({sessionID:old}).catch(()=>null);
+            if(prior?.id===old){
+              const events=await ctx.session.context({sessionID:old}).catch(()=>null);
+              revoked=Math.max(revoked,events?sourceBoundary(prior,events):cancelledAt(prior,null));
+            }
+          }
+          revoked=Math.max(revoked,seenStops.get(id)??0,remember(seenStops,old),remember(seenRequests,old));
+          return sent.length!==1 || !messages.some(m=>m.type==="user" &&
+            Number.isSafeInteger(m.time?.created) && m.time.created>Math.max(revoked,sent[0].exitAt) &&
+            m.content?.some(part=>part.type==="text" && !part.synthetic && typeof part.text==="string" &&
+              part.text.trim() && !/^(?:This is an app-generated request|Stop hook feedback:|<hook_prompt)/i.test(part.text.trim())));
+        }
+        const tag=info.metadata?.protocolTransfer;
+        if(!tag)return true;
+        const plan=await хранилищеПереходов(cwd).read(tag.key);
+        if(!plan || plan.key!==tag.key || plan.client!=="opencode" || plan.successorID!==id || plan.sourceID!==tag.sourceID || plan.cwd!==cwd)return true;
+        let liveBoundary=Math.max(remember(seenStops,tag.sourceID),remember(seenRequests,tag.sourceID))>plan.exitAt;
+        let after=Math.max(revoked,plan.exitAt,plan.enteredAt??0,remember(seenStops,tag.sourceID),remember(seenRequests,tag.sourceID));
+        try{
+          const sender=await ctx.session.get({sessionID:tag.sourceID});
+          if(sender?.id!==tag.sourceID)throw Error('missing sender');
+          after=Math.max(after,cancelledAt(sender,null));
+          const sourceMessages=await ctx.session.context({sessionID:tag.sourceID});
+          const boundary=sourceBoundary(sender,sourceMessages);
+          after=Math.max(after,boundary);
+          liveBoundary=boundary>plan.exitAt;
+        }catch{
+          if(plan.phase!=="returned")return true;
+        }
+        if(plan.phase==="returned"){
+          const time=statSync(join(папкаСостояния(cwd),"perehod-"+tag.key+".json")).mtimeMs;
+          if(!liveBoundary || returnedHere.get(tag.key)!==time)
+            after=Math.max(after,Math.ceil(time));
+        }
+        after=Math.max(after,seenStops.get(id)??0,remember(seenStops,tag.sourceID),remember(seenRequests,tag.sourceID));
+        return !messages.some(m=>m.type==="user" && Number.isSafeInteger(m.time?.created) &&
+          m.time.created>after && m.content?.some(part=>
+          part.type==="text" && !part.synthetic && typeof part.text==="string" &&
+          !(m===firstUser && /^Войди в смену\.?$/i.test(part.text.trim())) &&
+          part.text.trim() && !/^(?:This is an app-generated request|Stop hook feedback:|<hook_prompt)/i.test(part.text.trim())));
+      }catch{return true;}
+    },
+    async trackTransfer(id,sourceOnly) {
       if(!valid(id) || !policy())return false;
       if(!sourceOnly){
         // The pre-tool gate must run before a tool can change the project.

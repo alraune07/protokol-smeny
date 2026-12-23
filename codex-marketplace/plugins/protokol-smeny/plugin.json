@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "protokol-smeny",
-  "version": "0.12.24-codex.1",
+  "version": "0.12.25-codex.1",
   "description": "Протокол смены владельца. Вход, восстановление после сжатия и передача работы в Codex.",
   "author": {
     "name": "alraune07"

@@ -296,7 +296,7 @@ export function прочестьОкноПереходаCodex(input, { home = pr
     let epochAt = Math.max(stamp(m.timestamp ?? meta.timestamp), stamp(input.границаCodex)), thresholdAt = 0, lastUserAt = 0, lastWriteAt = 0, control = null;
     let used = null, window = null, background = null, cancelled = false, limited = false, delivery = null, lastCommand = null;
     let runtimeRoots = m.runtime_workspace_roots, providerID = m.model_provider;
-    let commandState = null, lastWritePath = null, lowAt = 0, ownerAt = 0;
+    let commandState = null, lastWritePath = null, lowAt = 0, ownerAt = 0, cancelledAt=0, undatedStop=false;
     let pendingUser = null, beforeThreshold = null;
     const amendments = [];
     let unmatched = 0, incomplete = false, sealedUserAt = null;
@@ -389,7 +389,13 @@ export function прочестьОкноПереходаCodex(input, { home = pr
         background = commandState === null || [...commandState.values()].some(s => !["Running", "Exited"].includes(s.status)) ? null :
           [...commandState].filter(([, s]) => s.status === "Running").map(([key]) => key);
       }
-      if (row.type === "event_msg" && ["turn_aborted", "turn_cancelled"].includes(p.type)) cancelled = true;
+      if (row.type === "event_msg" && ["turn_aborted", "turn_cancelled"].includes(p.type)) {
+        cancelled=true;
+        undatedStop=!at;
+        // Order is known even if the cancellation timestamp is missing.
+        ownerAt=0;
+        cancelledAt=Math.max(cancelledAt,at||lastUserAt);
+      }
       if (row.type === "event_msg" && p.type === "task_started") cancelled = false;
       if (row.type === "event_msg" && p.type === "error" && /limit|quota|budget.*exhaust|credit.*exhaust/i.test(JSON.stringify(p.codex_error_info ?? p.code ?? p.error?.code ?? p.message ?? ""))) limited = true;
       if (row.type === "event_msg" && p.type === "item_completed" && p.item?.type === "FileChange" && at >= lastWriteAt) {
@@ -426,7 +432,7 @@ export function прочестьОкноПереходаCodex(input, { home = pr
       model: { id: control.model, providerID }, effort: control.effort, agent: m.agent_role ?? "codex", permissionsFingerprint,
       createdAt: stamp(m.timestamp ?? meta.timestamp), parentID: null,
       sealedUserAt, amendments: since && !incomplete && unmatched===0 ? amendments : null,
-      control, background, cancelled, limited, delivery, lastCommand, lastWritePath, lowAt, ownerAt, beforeThreshold: thresholdAt ? beforeThreshold : null, runtimeWorkspaceRoots: structuredClone(runtimeRoots), transcript: path,
+      control, background, cancelled, cancelledAt, undatedStop, limited, delivery, lastCommand, lastWritePath, lowAt, ownerAt, beforeThreshold: thresholdAt ? beforeThreshold : null, runtimeWorkspaceRoots: structuredClone(runtimeRoots), transcript: path,
     };
   } catch { return null; } finally { rows?.return(); }
 }

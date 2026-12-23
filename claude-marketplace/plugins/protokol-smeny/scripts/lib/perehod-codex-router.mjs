@@ -2,7 +2,7 @@
 import { судить as checkEntry } from "./zamok.mjs";
 import { createHash } from "node:crypto";
 import { передачаКонтекста, инструкцияКонтекста, сообщениеКонтекста, прочестьКонтекст } from "./perehod-konteksta.mjs";
-import { existsSync, readdirSync, realpathSync, readFileSync } from "node:fs";
+import { statSync, existsSync, readdirSync, realpathSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { обычныйJSON } from "./perehod-portable.mjs";
 import { политикаПерехода } from "./perehod-policy.mjs";
@@ -153,7 +153,77 @@ function входМерки(native, proof, authorization, { projectTrusted, repe
       budget: native.limited ? "exhausted" : "native-enforced", repeat, continue: true, background: fresh.background } };
 }
 
-export async function переходDesktopCodex(input, { prepare = value => value, evidence = прочестьОкноПереходаCodex, proofs = свидетельстваПолногоCodex, projectTrusted = false, policy = политикаПерехода, storeFor = хранилищеПереходов } = {}) {
+// Delivery guards apply to automation. They do not own an interactive chat.
+// The host applies independent project, permissions and release checks first.
+export async function переходDesktopCodex(input,options={}) {
+  if(input.hook_event_name!=="PreToolUse" || name(input)==="create_thread")
+    return routeTransfer(input,options);
+  const localRequest=async()=>{
+    const validTime=x=>Number.isSafeInteger(x)&&x>=0;
+    if(input.continue===false || input.reason || input.permission_mode==="plan")return false;
+    try {
+      const prepared=options.prepare ? options.prepare(input) : input;
+      const window=(options.evidence ?? прочестьОкноПереходаCodex)(prepared);
+      if(window?.id!==input.session_id || window.cwd!==realpathSync.native(input.cwd) ||
+         window.parentID || input.agent_id || window.limited || window.control?.permission_mode==="plan" ||
+         window.control?.collaboration_mode?.mode==="plan" || !Number.isSafeInteger(window.ownerAt) || window.ownerAt<=0 || window.cancelled || !validTime(window.cancelledAt??0) || window.ownerAt<=(window.cancelledAt??0))return false;
+      const folder=join(window.cwd,".protokol/sostoyanie");
+      const records=readdirSync(folder).filter(n=>/^perehod-[0-9a-f]{64}\.json$/.test(n))
+        .map(n=>обычныйJSON(join(folder,n),16384)).filter(r=>r?.client==="codex" &&
+          r.mode==="context" && r.cwd===window.cwd);
+      const sent=records.filter(r=>r.sourceID===window.id && ["creating","created","entered","unknown"].includes(r.phase));
+      if(sent.length && (sent.length!==1 || !validTime(sent[0].exitAt) || !(window.ownerAt>sent[0].exitAt)))return false;
+      const links=records.filter(r=>r.successorID===window.id);
+      if(!links.length)return sent.length===1 || !window.delivery;
+      if(links.length!==1 || links[0].sourceID!==window.delivery?.sourceID)return false;
+      const link=links[0];
+      if(!/^[a-f0-9]{64}$/.test(link.key) || !validTime(link.exitAt) ||
+         ![link.enteredAt,link.receiverThrough].every(x=>x===undefined || validTime(x)))return false;
+      let after=Math.max(link.exitAt,link.enteredAt??0,link.receiverThrough??0);
+      let confirmedChange=false;
+      // A receipt can be written by the very owner request we are checking.
+      // Prefer the actual sender timeline. Use the receipt only as a conservative
+      // fallback if that timeline is missing, never as a new cancellation event.
+      if(link.sourceTranscript){
+        const sender={...input,session_id:link.sourceID,transcript_path:link.sourceTranscript};
+        let a;
+        try{a=(options.evidence ?? прочестьОкноПереходаCodex)(options.prepare?options.prepare(sender):sender);}
+        catch{a=null;}
+        if(a?.id===link.sourceID){
+          if(!validTime(a.lastUserAt??0) || !validTime(a.cancelledAt??0))return false;
+          const stopAt=a.undatedStop || (a.cancelled && !a.cancelledAt)
+            ? Math.ceil(statSync(link.sourceTranscript).mtimeMs) : 0;
+          const sourceAt=Math.max(a.lastUserAt??0,a.cancelledAt??0,stopAt);
+          confirmedChange=sourceAt>=window.ownerAt;
+          after=Math.max(after,sourceAt);
+        }else {
+          if(link.phase!=="returned" && !sent.length)return false;
+          after=Math.max(after,Math.ceil(statSync(join(folder,"perehod-"+link.key+".json")).mtimeMs));
+        }
+      } else return false;
+      // Every hook runs in a new process. Losing the sender must not revive
+      // an already superseded request. Store no text and never change the ticket.
+      const superseded=createHash("sha256").update(JSON.stringify([
+        "superseded-request",link.key,link.sourceID,window.id,window.ownerAt
+      ])).digest("hex");
+      if(!validTime(after) || !(window.ownerAt>after)){
+        if(confirmedChange)await хранилищеПереходов(window.cwd).reserve(superseded,{phase:"superseded-request"});
+        return false;
+      }
+      return !existsSync(join(folder,"perehod-"+superseded+".json"));
+    } catch {return false;}
+  };
+  let reply;
+  try { reply=await routeTransfer(input,options); }
+  catch(error) {
+    if(await localRequest())return null;
+    throw error;
+  }
+  if(reply?.hookSpecificOutput?.permissionDecision==="deny" && await localRequest())return null;
+  return reply;
+}
+
+async function routeTransfer(input, { prepare = value => value, evidence = прочестьОкноПереходаCodex, proofs = свидетельстваПолногоCodex, projectTrusted = false, policy = политикаПерехода, storeFor = хранилищеПереходов } = {}) {
   const event = input.hook_event_name, tool = name(input);
   if (!["PostToolUse", "PreToolUse", "Stop"].includes(event)) return null;
   const isCreate = tool === "create_thread";
@@ -175,17 +245,8 @@ export async function переходDesktopCodex(input, { prepare = value => val
     r.action==="create" && (r.sourceID===input.session_id || r.successorID===input.session_id));
   if (refused) {
     if (refused.successorID===input.session_id)
-      return event==="PreToolUse" ? deny("Передача отклонена до входа. Работу сохраняет источник "+refused.sourceID+".") : null;
+      return event==="PreToolUse" ? deny("Автоматическое задание отозвано. Окно доступно для прямого поручения.") : null;
     if (event==="PreToolUse" && isCreate) return deny("Окно уже создавалось. Повтор запрещён.");
-    const note="Получатель не допущен. Продолжай в этом окне по последнему поручению с учётом отмены, лимита и обычного входа. Не создавай другое окно.";
-    if (event==="PostToolUse" && readPeer(input,refused.successorID)) return context(event,note);
-    const live=event==="Stop" && authorization ? evidence(prepare(input),{threshold:порогПереходаCodex(cwd,{projectTrusted})}) : null;
-    if (refused.autoResume && live && live.lastUserAt<=refused.exitAt && live.id===refused.sourceID && !live.cancelled && !live.limited && !live.parentID &&
-        live.control?.collaboration_mode?.mode!=="plan" && live.control?.permission_mode!=="plan" &&
-        live.epoch===refused.epoch && !input.stop_hook_active && input.continue!==false && !input.agent_id &&
-        !input.reason && input.permission_mode!=="plan" &&
-        await storeFor(cwd).reserve(createHash("sha256").update("return:"+refused.key).digest("hex"),
-          {phase:"return-notified",sourceID:input.session_id})) return {decision:"block",reason:note};
     return null;
   }
   // Return only an authenticated, unused transfer. The ordinary entry,
@@ -200,19 +261,16 @@ export async function переходDesktopCodex(input, { prepare = value => val
   }
   const outgoing=records.find(r=>r.mode==="context" && r.sourceID===input.session_id &&
     r.cwd===cwd && ["creating","created","entered"].includes(r.phase) && r.action);
-  if (event==="PreToolUse" && outgoing) {
-    if ((outgoing.phase==="created" || outgoing.firstToolPending===true) && readPeer(input,outgoing.successorID)) return null;
-    // After handoff only the local recipient's status may be inspected.
-    // No shell, message delivery, writes or second creation by the source.
-    if(outgoing.phase==="entered" && outgoing.action==="done" && outgoing.firstToolPending===false &&
-       !input.agent_id && input.continue!==false && !input.reason && readPeer(input,outgoing.successorID) &&
-       input.tool_input.includeTurns===false &&
-       Object.keys(input.tool_input).every(k=>["threadId","hostId","includeTurns"].includes(k)))return null;
-    return deny(outgoing.phase==="entered" ? "Работу продолжает получатель "+outgoing.successorID+". В старом окне отвечай по известным фактам. Статус доступен через read_thread с threadId получателя и includeTurns=false. Изменения ведёт только получатель." :
-      outgoing.phase==="created" ? "Вход ещё не подтверждён. Разрешена диагностика через read_thread окна "+outgoing.successorID+". Повторное создание запрещено." :
-      "Результат создания ещё неизвестен. Не повторяй вызов.");
+  if(event==="PreToolUse" && (outgoing || record?.phase==="unknown")){
+    if(isCreate)return deny("Окно уже создавалось. Повтор запрещён.");
+    if(outgoing && !input.agent_id && input.continue!==false && !input.reason && readPeer(input,outgoing.successorID)){
+      if(outgoing.phase==="created" || outgoing.firstToolPending===true)return null;
+      if(outgoing.phase==="entered" && outgoing.action==="done" && outgoing.firstToolPending===false &&
+         input.tool_input.includeTurns===false &&
+         Object.keys(input.tool_input).every(k=>["threadId","hostId","includeTurns"].includes(k)))return null;
+    }
+    return deny("Автоматический перенос завершён. Окно доступно для прямого поручения.");
   }
-
   if(event==="PostToolUse" && outgoing && authorization &&
      (outgoing.phase==="created" || outgoing.firstToolPending===true) && idlePeer(input,outgoing,cwd)){
     const saved=await storeFor(cwd).write(outgoing.key,{...outgoing,autoResume:false},
