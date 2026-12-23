@@ -56,7 +56,7 @@ function своёОкно(plan, successor, expectedID) {
 }
 export function принятьВход(plan, successor, entry, expectedID = plan?.successorID) {
   if (plan?.action !== "create" || !своёОкно(plan, successor, expectedID)) return отказ("successor-identity");
-  if (!таЖеМодель(successor.model, plan.model) || successor.effort !== plan.effort || successor.agent !== plan.agent || successor.permissionsFingerprint !== plan.permissionsFingerprint) return отказ("successor-settings");
+  if (!таЖеМодель(successor.model, plan.model) || successor.effort !== plan.effort || successor.agent !== plan.agent) return отказ("successor-settings");
   if (!entry || entry.id !== successor.id || entry.cwd !== plan.cwd || entry.accepted !== true || entry.full !== true || !время(entry.at) || !время(successor.createdAt) || successor.createdAt < plan.exitAt || entry.at < successor.createdAt || entry.at > Date.now()) return отказ("entry");
   return { action: "done", key: plan.key, sourceID: plan.sourceID, cwd: plan.cwd, successorID: successor.id, phase: "entered" };
 }
@@ -106,7 +106,7 @@ export async function выполнитьПереход(input, { store, transport
     const created = { ...creating, phase: "created", successorID: result.id, noPrompt:true };
     await store.write(plan.key, created);
     const successor = await transport.read(result.id);
-    const ready = s => своёОкно(plan, s, result.id) && s.fresh === true && время(s.createdAt) && s.createdAt >= plan.exitAt && таЖеМодель(s.model, plan.model) && s.effort === plan.effort && s.agent === plan.agent && s.permissionsFingerprint === plan.permissionsFingerprint;
+    const ready = s => своёОкно(plan, s, result.id) && s.fresh === true && время(s.createdAt) && s.createdAt >= plan.exitAt && таЖеМодель(s.model, plan.model) && s.effort === plan.effort && s.agent === plan.agent;
     if (!ready(successor)) throw new Error("successor-settings");
     const beforePrompt = await transport.refresh(input);
     if (оценитьПереход(beforePrompt).action !== "create" || beforePrompt.receipt?.at !== plan.exitAt || оценитьПереход(beforePrompt).knowledgeTransfer !== plan.knowledgeTransfer || ключПерехода(beforePrompt.session) !== plan.key || !таЖеМодель(beforePrompt.session.model, plan.model) || beforePrompt.session.effort !== plan.effort || beforePrompt.session.agent !== plan.agent || beforePrompt.session.permissionsFingerprint !== plan.permissionsFingerprint) throw new Error("conditions-changed-before-prompt");

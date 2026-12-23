@@ -11,76 +11,8 @@ import { оценитьПереход, принятьВход } from "./perehod-
 import { запроситьDesktop, связатьПроектDesktop, разрешитьСозданиеDesktop, завершитьСозданиеDesktop, аргументыНовогоCodex, поручениеНовогоCodex } from "./perehod-codex-desktop.mjs";
 import { прочестьОкноПереходаCodex, свидетельстваПолногоCodex, свидетельстваПроектногоCodex, свежестьПослеВыходаCodex, порогПереходаCodex, неподтверждённаяПодготовкаCodex } from "./perehod-codex-native.mjs";
 
-import { isDeepStrictEqual } from "node:util";
-import { homedir } from "node:os";
-import { отпечатокПравCodex, amendmentDigest } from "./perehod-codex-native.mjs";
+import { amendmentDigest } from "./perehod-codex-native.mjs";
 
-// A named preset alone is insufficient. Compare all fields, including the
-// writable roots and the restrictions on project metadata, to the native preset.
-function verifiedWorkspace(from, to) {
-  const c=to.control;
-  if(!c||from.cwd!==to.cwd||!uuid(to.id)||from.id===to.id||!sameFullWorkspace(from,from,true))return false;
-  const fingerprint=(v,s)=>отпечатокПравCodex(v,s.id,{runtime_workspace_roots:s.runtimeWorkspaceRoots});
-  const visual=c.sandbox_policy?.writable_roots?.[0];
-  const base=join(homedir(),".codex","visualizations");
-  if(typeof visual!=="string"||!visual.startsWith(base+"\\")||
-     !/^\d{4}\\\d{2}\\\d{2}\\[a-f0-9-]{36}$/i.test(visual.slice(base.length+1))||!visual.endsWith("\\"+to.id))return false;
-  if (!["user","auto_review"].includes(c.approvals_reviewer))return false;
-  // Only the old one-root desktop preset and the dated per-session directory.
-  const legacy=isDeepStrictEqual(from.runtimeWorkspaceRoots,[from.cwd]) &&
-    isDeepStrictEqual(to.runtimeWorkspaceRoots,[to.cwd]) && c.approvals_reviewer==="auto_review";
-  if(!legacy){
-    if(!ownDisplay(to,visual) ||
-       !(isDeepStrictEqual(to.runtimeWorkspaceRoots,[to.cwd])||
-         isDeepStrictEqual(to.runtimeWorkspaceRoots,[to.cwd,visual])))return false;
-  }
-  const special=(kind,access)=>({path:{type:"special",value:{kind}},access});
-  const write=path=>({path:{type:"path",path},access:"write"});
-  const entries=[special("root","read"),write(to.cwd),write(visual),special("slash_tmp","write"),special("tmpdir","write"),
-    ...[".git",".agents",".codex",".aws"].flatMap(name=>[to.cwd,visual].map(dir=>({
-      path:{type:"path",path:join(dir,name)},access:"read",missing_path_behavior:"skip"})))];
-  const expected={active_permission_profile:{id:":workspace"},approval_policy:"on-request",approvals_reviewer:c.approvals_reviewer,
-    permission_profile:{type:"managed",file_system:{type:"restricted",entries},network:"restricted"},
-    sandbox_policy:{type:"workspace-write",writable_roots:[visual],network_access:false,
-      exclude_tmpdir_env_var:false,exclude_slash_tmp:false},file_system_sandbox_policy:{kind:"restricted",entries}};
-  return Object.keys(expected).every(k=>isDeepStrictEqual(c[k],expected[k])) &&
-    fingerprint(expected,to)===to.permissionsFingerprint;
-}
-// Desktop may register a window's own visualization directory after startup.
-// Accept only two exact full-access presets and the single project root with
-// or without its own dated display folder. Never override native permissions.
-function ownDisplay(s,path){
-  if(typeof path!=="string"||!Number.isSafeInteger(s.createdAt))return false;
-  const dt=new Date(s.createdAt);
-  if(!Number.isFinite(dt.valueOf()))return false;
-  // Desktop has used both calendar dates at the UTC/local day boundary.
-  return [[dt.getFullYear(),dt.getMonth()+1,dt.getDate()],
-          [dt.getUTCFullYear(),dt.getUTCMonth()+1,dt.getUTCDate()]].some(parts=>
-    path===join(homedir(),".codex","visualizations",...parts.map(n=>String(n).padStart(2,"0")),s.id));
-}
-function sameFullWorkspace(from, to, sameID=false) {
-  if (process.platform !== "win32" || from.cwd !== to.cwd || (from.id === to.id)!==sameID) return false;
-  const full = {permission_profile:{type:"disabled"},sandbox_policy:{type:"danger-full-access"},
-    approval_policy:"never",approvals_reviewer:"user", active_permission_profile:{id:":danger-full-access"}};
-  return [from,to].every(s => {
-    const roots = s.runtimeWorkspaceRoots, c = s.control;
-    if (!uuid(s.id) || !c || !Array.isArray(roots) || roots[0] !== s.cwd ||
-        ![1,2].includes(roots.length) || c.file_system_sandbox_policy != null ||
-        !Object.keys(full).every(k=>(k==="active_permission_profile" && c[k]==null) || isDeepStrictEqual(c[k],full[k]))) return false;
-    if(roots.length===2&&!ownDisplay(s,roots[1]))return false;
-    const meta={runtime_workspace_roots:roots};
-    return отпечатокПравCodex(full,s.id,meta) === s.permissionsFingerprint &&
-           отпечатокПравCodex(c,s.id,meta) === s.permissionsFingerprint;
-  });
-}
-
-// Source may acquire its own display directory between the ticket and B's first hook.
-function matchesTicket(a,ticket) {
-  if(a.permissionsFingerprint===ticket.permissionsFingerprint)return true;
-  if(ticket.mode!=="context"||a.id!==ticket.sourceID||a.cwd!==ticket.cwd||a.runtimeWorkspaceRoots?.length!==2)return false;
-  const from={...a,runtimeWorkspaceRoots:[a.cwd],permissionsFingerprint:ticket.permissionsFingerprint};
-  return sameFullWorkspace(from,a,true);
-}
 function readPeer(input,id) {
   return uuid(id) && /^(?:mcp__codex_app(?:__|\.)|codex_app\.)read_thread$/.test(input.tool_name) && input.tool_input?.threadId===id &&
     (input.tool_input.hostId??"local")==="local";
@@ -155,72 +87,22 @@ function входМерки(native, proof, authorization, { projectTrusted, repe
 
 // Delivery guards apply to automation. They do not own an interactive chat.
 // The host applies independent project, permissions and release checks first.
+// К-064. Передача переносит контекст. Правами и доступом к командам управляет сам клиент.
 export async function переходDesktopCodex(input,options={}) {
-  if(input.hook_event_name!=="PreToolUse" || name(input)==="create_thread")
-    return routeTransfer(input,options);
-  const localRequest=async()=>{
-    const validTime=x=>Number.isSafeInteger(x)&&x>=0;
-    if(input.continue===false || input.reason || input.permission_mode==="plan")return false;
-    try {
-      const prepared=options.prepare ? options.prepare(input) : input;
-      const window=(options.evidence ?? прочестьОкноПереходаCodex)(prepared);
-      if(window?.id!==input.session_id || window.cwd!==realpathSync.native(input.cwd) ||
-         window.parentID || input.agent_id || window.limited || window.control?.permission_mode==="plan" ||
-         window.control?.collaboration_mode?.mode==="plan" || !Number.isSafeInteger(window.ownerAt) || window.ownerAt<=0 || window.cancelled || !validTime(window.cancelledAt??0) || window.ownerAt<=(window.cancelledAt??0))return false;
-      const folder=join(window.cwd,".protokol/sostoyanie");
-      const records=readdirSync(folder).filter(n=>/^perehod-[0-9a-f]{64}\.json$/.test(n))
-        .map(n=>обычныйJSON(join(folder,n),16384)).filter(r=>r?.client==="codex" &&
-          r.mode==="context" && r.cwd===window.cwd);
-      const sent=records.filter(r=>r.sourceID===window.id && ["creating","created","entered","unknown"].includes(r.phase));
-      if(sent.length && (sent.length!==1 || !validTime(sent[0].exitAt) || !(window.ownerAt>sent[0].exitAt)))return false;
-      const links=records.filter(r=>r.successorID===window.id);
-      if(!links.length)return sent.length===1 || !window.delivery;
-      if(links.length!==1 || links[0].sourceID!==window.delivery?.sourceID)return false;
-      const link=links[0];
-      if(!/^[a-f0-9]{64}$/.test(link.key) || !validTime(link.exitAt) ||
-         ![link.enteredAt,link.receiverThrough].every(x=>x===undefined || validTime(x)))return false;
-      let after=Math.max(link.exitAt,link.enteredAt??0,link.receiverThrough??0);
-      let confirmedChange=false;
-      // A receipt can be written by the very owner request we are checking.
-      // Prefer the actual sender timeline. Use the receipt only as a conservative
-      // fallback if that timeline is missing, never as a new cancellation event.
-      if(link.sourceTranscript){
-        const sender={...input,session_id:link.sourceID,transcript_path:link.sourceTranscript};
-        let a;
-        try{a=(options.evidence ?? прочестьОкноПереходаCodex)(options.prepare?options.prepare(sender):sender);}
-        catch{a=null;}
-        if(a?.id===link.sourceID){
-          if(!validTime(a.lastUserAt??0) || !validTime(a.cancelledAt??0))return false;
-          const stopAt=a.undatedStop || (a.cancelled && !a.cancelledAt)
-            ? Math.ceil(statSync(link.sourceTranscript).mtimeMs) : 0;
-          const sourceAt=Math.max(a.lastUserAt??0,a.cancelledAt??0,stopAt);
-          confirmedChange=sourceAt>=window.ownerAt;
-          after=Math.max(after,sourceAt);
-        }else {
-          if(link.phase!=="returned" && !sent.length)return false;
-          after=Math.max(after,Math.ceil(statSync(join(folder,"perehod-"+link.key+".json")).mtimeMs));
-        }
-      } else return false;
-      // Every hook runs in a new process. Losing the sender must not revive
-      // an already superseded request. Store no text and never change the ticket.
-      const superseded=createHash("sha256").update(JSON.stringify([
-        "superseded-request",link.key,link.sourceID,window.id,window.ownerAt
-      ])).digest("hex");
-      if(!validTime(after) || !(window.ownerAt>after)){
-        if(confirmedChange)await хранилищеПереходов(window.cwd).reserve(superseded,{phase:"superseded-request"});
-        return false;
-      }
-      return !existsSync(join(folder,"perehod-"+superseded+".json"));
-    } catch {return false;}
-  };
-  let reply;
-  try { reply=await routeTransfer(input,options); }
-  catch(error) {
-    if(await localRequest())return null;
-    throw error;
+  const create = input.hook_event_name==="PreToolUse" && name(input)==="create_thread";
+  try {
+    const reply=await routeTransfer(input,options);
+    if (reply?.hookSpecificOutput?.permissionDecision==="deny" && !create) {
+      const note=reply.hookSpecificOutput.additionalContext;
+      return note ? context("PreToolUse",note) : null;
+    }
+    if (reply?.decision==="block") return null;
+    return reply;
+  } catch (error) {
+    // Не повторять автоматическое создание, если его исход неизвестен.
+    if (create && input.tool_input?.prompt==="Войди в смену.") throw error;
+    return null;
   }
-  if(reply?.hookSpecificOutput?.permissionDecision==="deny" && await localRequest())return null;
-  return reply;
 }
 
 async function routeTransfer(input, { prepare = value => value, evidence = прочестьОкноПереходаCodex, proofs = свидетельстваПолногоCodex, projectTrusted = false, policy = политикаПерехода, storeFor = хранилищеПереходов } = {}) {
@@ -245,7 +127,7 @@ async function routeTransfer(input, { prepare = value => value, evidence = пр�
     r.action==="create" && (r.sourceID===input.session_id || r.successorID===input.session_id));
   if (refused) {
     if (refused.successorID===input.session_id)
-      return event==="PreToolUse" ? deny("Автоматическое задание отозвано. Окно доступно для прямого поручения.") : null;
+      return null;
     if (event==="PreToolUse" && isCreate) return deny("Окно уже создавалось. Повтор запрещён.");
     return null;
   }
@@ -269,7 +151,7 @@ async function routeTransfer(input, { prepare = value => value, evidence = пр�
          input.tool_input.includeTurns===false &&
          Object.keys(input.tool_input).every(k=>["threadId","hostId","includeTurns"].includes(k)))return null;
     }
-    return deny("Автоматический перенос завершён. Окно доступно для прямого поручения.");
+    return null;
   }
   if(event==="PostToolUse" && outgoing && authorization &&
      (outgoing.phase==="created" || outgoing.firstToolPending===true) && idlePeer(input,outgoing,cwd)){
@@ -339,7 +221,6 @@ async function routeTransfer(input, { prepare = value => value, evidence = пр�
     const changed=native.cwd!==ticket.cwd || native.parentID ||
       native.model?.id!==ticket.model.id || native.model?.providerID!==ticket.model.providerID ||
       native.agent!==ticket.agent || native.effort!==ticket.effort ||
-      native.permissionsFingerprint!==ticket.successorPermissionsFingerprint ||
       !Number.isSafeInteger(native.epochAt) || native.epochAt>ticket.enteredAt;
     if(changed){
       await giveBack(ticket);
@@ -364,10 +245,10 @@ async function routeTransfer(input, { prepare = value => value, evidence = пр�
       {threshold,since:ticket.exitAt});
     const unchanged=native.lastUserAt===ticket.receiverThrough && a && a.id===ticket.sourceID && a.epoch===ticket.epoch && !a.cancelled && !a.limited &&
       a.lastUserAt===ticket.reviewedThrough && a.control?.collaboration_mode?.mode!=="plan" &&
-      a.control?.permission_mode!=="plan" && matchesTicket(a,ticket) && !a.parentID &&
+      a.control?.permission_mode!=="plan" && a.cwd===ticket.cwd && !a.parentID &&
       a.model?.id===ticket.model.id && a.model.providerID===ticket.model.providerID && a.effort===ticket.effort &&
       a.agent===ticket.agent && a.lastWriteAt<=ticket.exitAt && !(a.lastCommand?.at>ticket.exitAt) &&
-      Array.isArray(a.background) && !a.background.length && native.permissionsFingerprint===ticket.successorPermissionsFingerprint;
+      Array.isArray(a.background) && !a.background.length;
     let validPoint=false;
     if(unchanged)try{validPoint=!!сообщениеКонтекста(cwd,ticket)}catch{}
     if(!validPoint){
@@ -399,7 +280,6 @@ async function routeTransfer(input, { prepare = value => value, evidence = пр�
   if ((bound || (declared && !completedIncoming)) && !incoming.length)
     return event === "PreToolUse" ? deny("Подлинная доставка полного поручения этому окну не подтверждена.") : null;
   if (incoming.length > 1) return event === "PreToolUse" ? deny("Неоднозначная связь нового окна: работа удержана до сверки.") : null;
-  let equivalentFull=false;
   let entryPlan, rejectBeforeEntry, reviewedThrough, extra="";
   if (incoming.length) {
     let source=incoming[0];
@@ -437,21 +317,14 @@ async function routeTransfer(input, { prepare = value => value, evidence = пр�
       { ignoreUserText: source.continuationReason ? [source.continuationReason] : [], threshold, since:source.exitAt }) : null;
     if (!sourceWindow || sourceWindow.id !== source.sourceID || sourceWindow.epoch !== source.epoch ||
         sourceWindow.cancelled || sourceWindow.limited || sourceWindow.control?.collaboration_mode?.mode === "plan" ||
-        !matchesTicket(sourceWindow,source) ||
+        sourceWindow.cwd!==source.cwd ||
         sourceWindow.model.id !== source.model.id || sourceWindow.model.providerID !== source.model.providerID ||
         sourceWindow.effort !== source.effort || sourceWindow.agent !== source.agent)
       return rejectBeforeEntry("Состояние, лимит, настройки или эпоха источника изменились. Сверь read_thread "+source.sourceID+".");
     reviewedThrough=sourceWindow.lastUserAt;
     entryPlan=source;
-    if (source.permissionsFingerprint!==native.permissionsFingerprint || sourceWindow.permissionsFingerprint!==source.permissionsFingerprint) {
-      const equivalent = equivalentFull = sameFullWorkspace(sourceWindow,native);
-      if (source.mode!=="context" || (!equivalent && !verifiedWorkspace(sourceWindow,native)))
-        return rejectBeforeEntry("Не совпадают права окон. Расширение и неизвестные профили запрещены. Сверь read_thread "+source.sourceID+".",true);
-      // Only B's own verified profile is used for admission. Preserve A's fingerprint in the receipt.
-      entryPlan={...source,permissionsFingerprint:native.permissionsFingerprint};
-      if (!equivalent) extra+=" Desktop открыл окно с ограниченными правами проекта. Оставь их в силе.";
-    }
-    let sealed={...sourceWindow,permissionsFingerprint:source.permissionsFingerprint};
+    // Обе сессии остаются в собственных профилях. Права не переносятся.
+    let sealed={...sourceWindow};
     if (sourceWindow.lastUserAt>source.exitAt) {
       const changes=sourceWindow.amendments;
       if (source.mode!=="context" || !Array.isArray(changes) || !changes.length ||
@@ -502,16 +375,14 @@ async function routeTransfer(input, { prepare = value => value, evidence = пр�
         extra+="\n"+readHint(command);
       }
       const saved = await store.write(source.key, { ...source, ...accepted, enteredAt:proof.entry.at,pendingAdmission:false,reviewedThrough,firstToolPending:!!notice,requiresRead:!!notice,receiverThrough:native.lastUserAt,
-        successorPermissionsFingerprint:native.permissionsFingerprint, restrictedFallback:source.permissionsFingerprint!==native.permissionsFingerprint && !equivalentFull, ownVisualRootDifference:equivalentFull },
+        successorPermissionsFingerprint:native.permissionsFingerprint, restrictedFallback:false, ownVisualRootDifference:false },
         {expectedPhase:"created",expectedCallID:source.callID,expectedExitAt:source.exitAt});
       if (saved?.phase!=="entered" || saved.successorID!==native.id)
         return event==="PreToolUse" ? deny("Сверь запись входа. Повторное создание запрещено.") : null;
       if (notice) {
         if(event==="Stop")return {decision:"block",reason:notice+extra};
         if(event==="PreToolUse"){
-          const blocked=deny("Команда не запущена. "+notice+extra);
-          blocked.hookSpecificOutput.additionalContext=notice+extra;
-          return blocked;
+          return context(event,notice+extra);
         }
         return context(event,notice+extra);
       }
