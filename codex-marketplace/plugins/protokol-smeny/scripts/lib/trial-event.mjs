@@ -74,10 +74,9 @@ function wrapperStamp(bin,root,argv){
 export function wrapperReceipt(root){
  try{
   const path=process.env.PROTOKOL_ZNAEM_BIN;
-  if(!path)return;
-  const file=resolve(nativePath(path)),program=resolve(process.argv[1]);
-  const active=searchInstall().find(x=>sameFile(program,x.cli)&&sameFile(file,x.bin));
-  if(active)console.log(wrapperStamp(active.bin,root,process.argv.slice(2)));
+  const program=resolve(process.argv[1]);
+  const active=searchInstall().find(x=>sameFile(program,x.cli)&&(!path||sameFile(resolve(nativePath(path)),x.bin)));
+  if(active)console.log(wrapperStamp(path?active.bin:active.cli,root,process.argv.slice(2)));
  }catch{/* No proof for an unknown launcher. */}
 }
 
@@ -88,7 +87,7 @@ export function completedSearch(input,root){
  const out=r.stdout??r.output;
  if(typeof out!=='string'||!out.trim()||(![r.exit_code,r.exitCode,r.code].includes(0)&&
     r.ok!==true&&!(typeof r.stdout==='string'&&r.interrupted===false&&r.stderr==='')))return false;
- if(r.sessionId!=null||r.running===true||r.pending===true||r.success===false||r.cancelled||r.canceled||
+ if(input.canceled||r.sessionId!=null||r.running===true||r.pending===true||r.success===false||r.cancelled||r.canceled||
     /^(?:Process running with session ID |Script running with cell ID )/im.test(out)||
     (r.status!=null&&!['completed','success','succeeded',0].includes(r.status)))return false;
  const cmd=searchCommand(input.tool_input?.command,input.tool_name);
@@ -97,11 +96,16 @@ export function completedSearch(input,root){
   const cwd=input.tool_input?.workdir??input.tool_input?.cwd??input.cwd;
   if(!isAbsolute(cwd??'')||relative(realpathSync.native(cwd),realpathSync.native(root)))return false;
   const file=resolve(cwd,nativePath(cmd.file)),active=searchInstall();
-  if(cmd.node){
-   return [...active.map(x=>x.cli),join(root,'scripts','znaem.mjs'),join(root,'scripts','znaem-sonentis.mjs')].some(p=>sameFile(file,p));
-  }
   const lines=out.replaceAll('\r\n','\n').trim().split('\n');
+  if(cmd.node&&!active.some(x=>sameFile(file,x.cli))){
+   // Only the installed host may pin additional native scripts outside this package.
+   const nativeSearch=[];
+   return !lines[0].startsWith('ZNAEM/1 ')&&nativeSearch.some(({path,sha})=>
+     !relative(realpathSync.native(root),resolve(path,'../..')) && sameFile(file,path) &&
+     createHash('sha256').update(readFileSync(file)).digest('hex')===sha);
+  }
   if(lines.length<2||!lines.slice(1).join('').trim())return false;
+  if(cmd.node)return lines[0]===wrapperStamp(file,root,cmd.argv);
   return active.some(({bin})=>exact(bin)&&(cmd.file==='protokol-znaem'||sameFile(file,bin))&&
       lines[0]===wrapperStamp(bin,root,cmd.argv));
  }catch{return false}

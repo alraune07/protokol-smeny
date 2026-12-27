@@ -14,7 +14,7 @@ import { включитьЧистыйВывод } from "./lib/chistka.mjs";
 включитьЧистыйВывод();
 const н = найтиНастройки(process.env.CLAUDE_PROJECT_DIR || process.cwd());
 const здесь = н.корень || process.env.CLAUDE_PROJECT_DIR || process.cwd();
-if(process.env.PROTOKOL_ZNAEM_BIN){
+if(!process.argv.slice(2).some(a=>['--карта','--проверить-карту','--help','--справка','-h'].includes(a))){
   const {wrapperReceipt}=await import('./lib/trial-event.mjs');
   wrapperReceipt(здесь);
 }
