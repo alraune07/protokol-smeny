@@ -29,11 +29,15 @@ export function projectKey(root){
  const key=registered.есть?real(registered.корень):p;
  return createHash('sha256').update(process.platform==='win32'?key.toLowerCase():key).digest('hex');
 }
-export function enrolled(dir){
- if(!dir||!isAbsolute(dir)||!existsSync(dir))return false;
+// Portable and explicitly registered host profiles have one owner each.
+export function researchProfile(dir){
+ if(!dir||!isAbsolute(dir)||!existsSync(dir))return null;
  const p=real(dir);
- return найтиНастройки(p).есть;
+ if(найтиНастройки(p).есть)return 'portable';
+ const external=false;
+ return external?'external':null;
 }
+export function enrolled(dir){return researchProfile(dir)!==null;}
 export const guide='Каждый пакет кода, протокола, настроек и выпуска проходит двух независимых ревизоров до установки или отправки. Первый ищет опровержения и воспроизводит ошибки. Второй получает только чистый diff в отдельном сеансе без истории и подсказок автора. Сохрани оба заключения для текущей версии, разбери замечания, после правок повтори проверку. До разработки назови механизм, версию источника и проверяемую гипотезу. При приёмке покажи опыт на копии, выбор и причину, место применения и повторную проверку. Опровергатель сам ищет вывод обычным вопросом без имён. Запрос и результат сохрани. Для кода и проверок обязательны мутации в копии, с контрольным запуском до и после. Покажи, что сломано, чем замечено и какие изменения прошли незамеченными. Формат доказательств в scripts/lib/WORLD.md рядом с review-pair.mjs. Сверь scripts/lib/WORLD.md в пакете. Журнал, вопрос, вход, техническая смена окна и восстановление свободны.';
 const git=(cwd,...args)=>execFileSync('git',['--no-optional-locks','-C',cwd,...args],{windowsHide:true,encoding:'utf8',timeout:4500,stdio:['ignore','pipe','ignore']}).trim();
 const sha=/^[a-f0-9]{40}$/;

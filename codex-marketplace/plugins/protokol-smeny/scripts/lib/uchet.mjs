@@ -53,7 +53,7 @@ function одиночноеДействие(вход, корень, н) {
     const звенья = звеньяКоманды(команда);
     const скрипт = (з, имя) => /^node(?:\.exe)?$/i.test(з.глагол) && з.аргументы.some((а) => new RegExp(`[\\\\/]scripts[\\\\/]${имя}\\.mjs$`, "i").test(а));
     if (звенья.some((з) => з.глагол === "protokol-proverki" || скрипт(з, "proverki"))) return "прогон";
-    if (звенья.some((з) => з.глагол === "protokol-znaem" || скрипт(з, "znaem") || скрипт(з, "znaem-sonentis") || (/^node(?:\.exe)?$/i.test(з.глагол) && /^(?:\.[\\/])?scripts[\\/]znaem(?:-sonentis)?\.mjs$/i.test(з.аргументы[0]??"")))) return "поиск";
+    if (searchCommand(команда,имя)) return "поиск";
   }
   /* Пишущее действие распознаёт замок правок — одна мерка на оба прибора (урок двух линий «приборы противоречат»).
      Инструмент без пути (mcp__jira__update_issue) файлов проекта не правит — это не правка для сверки (ревизор 28.09). */
@@ -499,4 +499,34 @@ export function свежийПрогон(rows,codeOnly=false){
     if(row.вид==="нет-подтверждения")run=-1;
   }
   return change<0||run>change;
+}
+
+// One literal invocation. Neither evaluation nor a search embedded in a pipeline counts.
+export function searchCommand(command,tool='Bash'){
+ if(typeof command!=='string'||/[\r\n$;&|<>`\x00]/u.test(command.replace(/^\s*&\s+(?=["'])/u,'')))return null;
+ const ps=tool==='PowerShell', raw=command.trim(), call=ps&&/^&\s+/u.test(raw);
+ if(!ps&&tool!=='Bash'||(!call&&ps&&/^["']/u.test(raw)))return null;
+ const line=call?raw.replace(/^&\s+/u,''):raw;
+ const re=/(?:"([^"]+)"|'([^']+)'|([^\s"';&|<>]+))(?:[ \t]+|$)/uy;
+ const args=[];
+ for(let pos=0;pos<line.length;){
+  re.lastIndex=pos;
+  const m=re.exec(line);
+  if(!m||args.length>=4)return null;
+  args.push({text:m[1]??m[2]??m[3],bare:m[3]!=null});pos=re.lastIndex;
+ }
+ if(args.length<2)return null;
+ const exe=args.shift().text, node=/^node(?:\.exe)?$/iu.test(exe);
+ if(!node&&!/(?:^|[\\/])protokol-znaem$/u.test(exe))return null;
+ if(!node&&ps)return null;
+ const file=node?args.shift().text:exe;
+ if(node&&!/(?:^|[\\/])scripts[\\/]znaem(?:-sonentis)?\.mjs$/iu.test(file))return null;
+ if(!args.length||args.length>2)return null;
+ const mode=args.find(x=>['--опыт','--полностью'].includes(x.text));
+ const query=args.filter(x=>x!==mode);
+ if(query.length!==1)return null;
+ const topic=query[0].text.trim();
+ if(!/[\p{L}\p{N}]/u.test(topic)||topic.startsWith('-')||topic.startsWith('/?')||
+    (query[0].bare&&!/^[\p{L}\p{N}_][\p{L}\p{N}_.-]*$/u.test(query[0].text)))return null;
+ return {node,file,argv:args.map(a=>a.text)};
 }

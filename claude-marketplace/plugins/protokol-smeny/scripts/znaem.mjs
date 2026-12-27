@@ -14,6 +14,10 @@ import { включитьЧистыйВывод } from "./lib/chistka.mjs";
 включитьЧистыйВывод();
 const н = найтиНастройки(process.env.CLAUDE_PROJECT_DIR || process.cwd());
 const здесь = н.корень || process.env.CLAUDE_PROJECT_DIR || process.cwd();
+if(process.env.PROTOKOL_ZNAEM_BIN){
+  const {wrapperReceipt}=await import('./lib/trial-event.mjs');
+  wrapperReceipt(здесь);
+}
 const запрос = process.argv.slice(2).filter(a=>!a.startsWith("--")).join(" ").trim();
 const карта=process.argv.includes("--проверить-карту")||process.argv.includes("--карта");
 try {

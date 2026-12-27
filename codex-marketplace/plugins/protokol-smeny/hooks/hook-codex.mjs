@@ -319,7 +319,7 @@ try {
     (await import("../scripts/lib/review-pair.mjs")).release(input) : null;
   let rejection;
   if(!review&&["PreToolUse","PostToolUse","UserPromptSubmit"].includes(input.hook_event_name)&&input.cwd&&
-    (await import("../scripts/lib/review-pair.mjs")).enrolled(input.cwd)&&!найтиНастройки(input.cwd).есть){
+    (await import("../scripts/lib/review-pair.mjs")).researchProfile(input.cwd)==="external"){
     const {eventForLine}=await import("../scripts/lib/research-events.mjs");
     for(const entry of входыПрибора(input)){
       const why=eventForLine(entry,registerWeb);

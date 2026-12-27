@@ -8,7 +8,7 @@ import {найтиНастройки} from './nastroyki.mjs';
 import {видДействия,началоХода,начатьХод,записатьДействие} from './uchet.mjs';
 import {судить} from './zamok.mjs';
 import {целиКода,судитьМир} from './mir.mjs';
-import {enrolled} from './review-pair.mjs';
+import {researchProfile} from './review-pair.mjs';
 const hash=s=>createHash('sha256').update(s).digest('hex');
 export function researchRoot(root,home=homedir()){
  const p=realpathSync.native(root);
@@ -18,7 +18,7 @@ export function researchRoot(root,home=homedir()){
 }
 export function eventForLine(input,register,home=homedir()){
  const {cwd,session_id:id,hook_event_name:event}=input;
- if(!cwd||!enrolled(cwd)||найтиНастройки(cwd).есть)return;
+ if(researchProfile(cwd)!=='external')return;
  const root=realpathSync.native(cwd),state=researchRoot(root,home);
  const tool=input.tool_name,t=input.tool_input??{},r=input.tool_response;
  const write=event==='PreToolUse'&&целиКода(input).length&&судить(input,root,{});

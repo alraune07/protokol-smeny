@@ -1,6 +1,6 @@
 // The hook observes only an explicit test command. It never runs project code.
 import {createHash} from 'node:crypto';
-import {записатьДействие} from './uchet.mjs';
+import {записатьДействие,searchCommand} from './uchet.mjs';
 import {readFileSync,lstatSync,realpathSync} from 'node:fs';
 import {fileURLToPath} from 'node:url';
 import {isAbsolute,relative,resolve,join} from 'node:path';
@@ -48,24 +48,61 @@ export function recordTrial(input,root,session){
 
 // Native PostToolUse is emitted after completion. For Codex require the
 // exit status. Claude/OpenCode also expose the completed stdout envelope.
+function nativePath(path){
+ return process.platform==='win32'?path.replace(/^\/([a-z])\//i,'$1:/'):path;
+}
+function exact(path){
+ try{return !relative(path,realpathSync.native(path))&&lstatSync(path).isFile()&&lstatSync(path).nlink===1}
+ catch{return false}
+}
+function sameFile(x,y){return !relative(x,y)&&exact(y)}
+function searchInstall(){
+ const cli=fileURLToPath(new URL('../znaem.mjs',import.meta.url));
+ const scripts=resolve(cli,'..'), bin=resolve(scripts,'../bin/protokol-znaem');
+ const active=[{cli,bin}];
+ // The installed Codex loader can retain an outer compatibility alias.
+ const outer=resolve(scripts,'../../..'), version=resolve(scripts,'..').split(/[\\/]/).at(-1);
+ const stub=join(outer,'scripts','znaem.mjs');
+ if(/^0\.\d+\.\d+$/.test(version)&&sameFile(cli,join(outer,'runtime',version,'scripts','znaem.mjs'))&&
+    exact(stub)&&readFileSync(stub,'utf8').trim()==='await import("../runtime/'+version+'/scripts/znaem.mjs");')
+    active.push({cli:stub,bin:join(outer,'bin','protokol-znaem')});
+ return active;
+}
+function wrapperStamp(bin,root,argv){
+ return 'ZNAEM/1 '+digest(JSON.stringify([bin,realpathSync.native(root),argv,digest(readFileSync(bin,'utf8'))]));
+}
+export function wrapperReceipt(root){
+ try{
+  const path=process.env.PROTOKOL_ZNAEM_BIN;
+  if(!path)return;
+  const file=resolve(nativePath(path)),program=resolve(process.argv[1]);
+  const active=searchInstall().find(x=>sameFile(program,x.cli)&&sameFile(file,x.bin));
+  if(active)console.log(wrapperStamp(active.bin,root,process.argv.slice(2)));
+ }catch{/* No proof for an unknown launcher. */}
+}
+
 export function completedSearch(input,root){
  const r=input.tool_response;
- if(!r||input.error||r.isError||r.error||r.ok===false||r.interrupted||r.session_id!=null||
+ if(!r||input.error||input.interrupted||input.cancelled||input.timed_out||input.timedOut||input.is_error||input.isError||r.timed_out||r.timedOut||r.is_error||r.isError||r.error||r.ok===false||r.interrupted||r.session_id!=null||
     [r.exit_code,r.exitCode,r.code].some(c=>c!=null&&c!==0))return false;
  const out=r.stdout??r.output;
  if(typeof out!=='string'||!out.trim()||(![r.exit_code,r.exitCode,r.code].includes(0)&&
     r.ok!==true&&!(typeof r.stdout==='string'&&r.interrupted===false&&r.stderr==='')))return false;
- const c=String(input.tool_input?.command??'').trim();
- const m=/^node(?:\.exe)?[ \t]+(?:"([^"\r\n$]+)"|'([^'\r\n]+)'|([^\s"'`$]+))[ \t]+(?:"([^"\r\n]+)"|'([^'\r\n]+)'|([^\s"']+))$/iu.exec(c);
- if(!m||!isAbsolute(root??'')||(m[6]&&!/^[\p{L}\p{N}_][\p{L}\p{N}_.-]*$/u.test(m[6])))return false;
- const query=(m[4]??m[5]??m[6]).trim();
- if(!/[\p{L}\p{N}]/u.test(query)||query.startsWith('-')||/[;&|<>`$]/u.test(query))return false;
+ if(r.sessionId!=null||r.running===true||r.pending===true||r.success===false||r.cancelled||r.canceled||
+    /^(?:Process running with session ID |Script running with cell ID )/im.test(out)||
+    (r.status!=null&&!['completed','success','succeeded',0].includes(r.status)))return false;
+ const cmd=searchCommand(input.tool_input?.command,input.tool_name);
+ if(!cmd||!isAbsolute(root??''))return false;
  try{
   const cwd=input.tool_input?.workdir??input.tool_input?.cwd??input.cwd;
   if(!isAbsolute(cwd??'')||relative(realpathSync.native(cwd),realpathSync.native(root)))return false;
-  const path=resolve(cwd,m[1]??m[2]??m[3]);
-  const portable=fileURLToPath(new URL('../znaem.mjs',import.meta.url));
-  const candidates=[portable,join(root,'scripts','znaem.mjs'),join(root,'scripts','znaem-sonentis.mjs')];
-  return candidates.some(p=>!relative(path,p))&&!relative(path,realpathSync.native(path))&&lstatSync(path).isFile();
+  const file=resolve(cwd,nativePath(cmd.file)),active=searchInstall();
+  if(cmd.node){
+   return [...active.map(x=>x.cli),join(root,'scripts','znaem.mjs'),join(root,'scripts','znaem-sonentis.mjs')].some(p=>sameFile(file,p));
+  }
+  const lines=out.replaceAll('\r\n','\n').trim().split('\n');
+  if(lines.length<2||!lines.slice(1).join('').trim())return false;
+  return active.some(({bin})=>exact(bin)&&(cmd.file==='protokol-znaem'||sameFile(file,bin))&&
+      lines[0]===wrapperStamp(bin,root,cmd.argv));
  }catch{return false}
 }
