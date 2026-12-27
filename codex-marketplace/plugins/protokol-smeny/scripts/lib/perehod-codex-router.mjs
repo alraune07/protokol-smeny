@@ -248,16 +248,23 @@ async function routeTransfer(input, { prepare = value => value, evidence = пр�
   const sentBack=returns.filter(r=>r.sourceID===input.session_id);
   // A return is terminal for the old request. Only the matching native
   // reservation and confirmed attempt may lead to a separate work cycle.
-  let returnedSource=null;
+  let returnedSource=null, reviewedRetry=false;
   if(sentBack.length){
     const sourceID=input.session_id, store=storeFor(cwd);
     const hash=x=>createHash("sha256").update(x).digest("hex");
     const lock=await store.read(hash(JSON.stringify(["source","codex",cwd,sourceID])));
-    const old=sentBack.find(r=>r.key===lock?.key);
+    if(lock?.phase==="review-declined" && lock.sourceID===sourceID && lock.callID &&
+       lock.audit===hash(JSON.stringify(["review-declined",lock.key,lock.callID]))){
+      const audit=await store.read(lock.audit);
+      reviewedRetry=audit?.phase==="review-audit" && audit.key===lock.key &&
+        audit.sourceID===sourceID && audit.callID===lock.callID && audit.denied>0 &&
+        (audit.approved>audit.denied || audit.expired>audit.denied);
+    }
+    const old=reviewedRetry ? sentBack.reduce((a,b)=>a.exitAt>b.exitAt?a:b) : sentBack.find(r=>r.key===lock?.key);
     if(old && old.client==="codex" && uuid(old.successorID) && old.successorID!==sourceID &&
        old.reason==="source-changed-before-use" && old.firstToolPending===false &&
        old.callID && /^[a-f0-9]{64}$/.test(old.key) &&
-       isDeepStrictEqual(lock,{phase:"source-reserved",sourceID,key:old.key}) &&
+       (reviewedRetry || isDeepStrictEqual(lock,{phase:"source-reserved",sourceID,key:old.key})) &&
        isDeepStrictEqual(await store.read(hash("codex-desktop-create:"+old.key)),
          {phase:"creating",sourceID,key:old.key,callID:old.callID}))
       returnedSource=old;
@@ -680,7 +687,7 @@ async function routeTransfer(input, { prepare = value => value, evidence = пр�
   }
   const current = входМерки(native, proof, authorization, { projectTrusted, repeat: input.stop_hook_active === true });
   if(rearmed)current.session.rearmed=true;
-  if(returnedSource)current.returnedKey=returnedSource.key;
+  if(returnedSource && !reviewedRetry)current.returnedKey=returnedSource.key;
   const valid = оценитьПереход(current).action === "create";
   // Only an unused request. An in-flight or unknown attempt must never
   // become retryable, even if the quota changes after dispatch.

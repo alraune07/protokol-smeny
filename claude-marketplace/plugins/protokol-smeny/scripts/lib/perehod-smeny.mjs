@@ -42,6 +42,7 @@ export function оценитьПереход({ session: s, receipt: r, policy: p
   }
   return {
     action: "create", key, sourceID: s.id, cwd: s.cwd,
+    ...(s.client==="opencode" ? {nativeProjectID:s.projectID??null} : {}),
     model: structuredClone(s.model), effort: s.effort, agent: s.agent,
     permissionsFingerprint: s.permissionsFingerprint, exitAt: r.at,
     ...(r.mode === "context" ? { mode: "context", client: s.client } : {}),
@@ -52,7 +53,9 @@ export function оценитьПереход({ session: s, receipt: r, policy: p
 
 /** Создание не доказывает вход: подтверждение приходит только от принятого reader нового окна. */
 function своёОкно(plan, successor, expectedID) {
-  return строка(expectedID) && successor?.id === expectedID && expectedID !== plan.sourceID && successor.cwd === plan.cwd && successor.parentID == null && successor.transfer?.key === plan.key && successor.transfer?.sourceID === plan.sourceID;
+  return строка(expectedID) && successor?.id === expectedID && expectedID !== plan.sourceID && successor.cwd === plan.cwd &&
+    (!Object.hasOwn(plan,"nativeProjectID") || plan.nativeProjectID===(successor.projectID??null)) &&
+    successor.parentID == null && successor.transfer?.key === plan.key && successor.transfer?.sourceID === plan.sourceID;
 }
 export function принятьВход(plan, successor, entry, expectedID = plan?.successorID) {
   if (plan?.action !== "create" || !своёОкно(plan, successor, expectedID)) return отказ("successor-identity");

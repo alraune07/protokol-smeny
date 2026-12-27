@@ -6,7 +6,7 @@ const fingerprint = info => createHash("sha256").update(JSON.stringify({ project
 export function окноOpenCode(info, effectiveAgent) {
   if (!info || typeof info.id !== "string" || !info.id.startsWith("ses_") || !info.location?.directory || !info.model?.id || !info.model.providerID || !(info.agent ?? effectiveAgent)) throw new Error("Incomplete native session metadata");
   return {
-    id: info.id, cwd: realpathSync.native(info.location.directory), parentID: info.parentID ?? null,
+    id: info.id, projectID: info.projectID??null, cwd: realpathSync.native(info.location.directory), parentID: info.parentID ?? null,
     model: structuredClone(info.model), effort: info.model.variant ?? "default", agent: info.agent ?? effectiveAgent,
     permissionsFingerprint: fingerprint(info), createdAt: info.time?.created, transfer: structuredClone(info.metadata?.protocolTransfer ?? null),
   };
