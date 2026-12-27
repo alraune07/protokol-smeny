@@ -1223,7 +1223,7 @@ function текстИз(x) {
   return "";
 }
 
-function ответClaude(инструмент, ввод, результат, папка) {
+function ответClaude(инструмент, ввод, результат, папка, событие) {
   const текст = текстИз(результат);
   const путь = абсПуть(папка, ввод?.path ?? ввод?.filePath ?? "");
   if (инструмент === "shell") {
@@ -1232,7 +1232,24 @@ function ответClaude(инструмент, ввод, результат, п
     // Только СОБСТВЕННОЕ уведомление OpenCode — строка с начала: «[showing lines …; full output saved to: <путь>]». Прежде
     // хватало любую строку с этими словами внутри вывода команды (находка опровергателя 26.11: один раз из десяти — чужой путь).
     const сохр = /^\[showing lines \d+-\d+ of \d+[^\]\n]*; full output saved to: ([^\]\n]+)\]\s*$/im.exec(текст);
-    return { stdout: текст, stderr: "", interrupted: false, isImage: false, ...(сохр ? { persistedOutputPath: сохр[1].trim() } : {}) };
+    // A completed tool event can contain a failed or still running command.
+    // Forward only the outcome. Session IDs in the envelope identify the chat.
+    const outcome = {};
+    for (const part of [событие, событие?.metadata, результат, результат?.metadata]) {
+      if (!part || typeof part !== "object") continue;
+      const unfinished = part !== событие && (part.session_id != null || part.sessionId != null);
+      const failed = unfinished || part.error || part.is_error || part.isError ||
+        part.interrupted || part.cancelled || part.canceled || part.timed_out || part.timedOut ||
+        part.pending || part.running || part.success === false || part.ok === false ||
+        [part.status, part.state].some(x => x != null && !["completed","success","succeeded","exited",0].includes(x));
+      if (failed) outcome.isError = true;
+      for (const n of [part.exit, part.exit_code, part.exitCode, part.code]) {
+        if (n == null) continue;
+        if (n !== 0) outcome.isError = true;
+        if (Number.isSafeInteger(n) && !outcome.exit_code) outcome.exit_code = n;
+      }
+    }
+    return { stdout: текст, stderr: "", interrupted: false, isImage: false, ...outcome, ...(сохр ? { persistedOutputPath: сохр[1].trim() } : {}) };
   }
   if (инструментЗаплатки(инструмент)) {
     const filePaths = файлыЗаплатки(папка, текстЗаплатки(ввод));
@@ -2334,7 +2351,7 @@ export default {
           положитьРазово(sid, `Порог памяти превышен. Ранний резерв: ${JSON.stringify(snapshot)}. Сохрани цель, проверки и следующий шаг в ${рабочаяТочка(sid)}. Пройди скил выхода своего протокола; снимок не означает сдачу.`);
         }
         const этоЗаплатка = инструментЗаплатки(event.tool);
-        let ответИнструмента = ответClaude(event.tool, event.input, event.result, папка);
+        let ответИнструмента = ответClaude(event.tool, event.input, event.result, папка, event);
         // Only a completed native webfetch supplies a document. The bridge
         // does not expose a status for redirects, so do not claim one.
         if(event.status==="completed"&&event.tool==="webfetch"&&typeof ответИнструмента==="string"&&ответИнструмента.trim()&&

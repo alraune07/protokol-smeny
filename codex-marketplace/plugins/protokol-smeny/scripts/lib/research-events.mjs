@@ -27,7 +27,7 @@ export function eventForLine(input,register,home=homedir()){
  if(event==='PostToolUse'&&!input.error&&!r?.isError&&!r?.error&&!r?.interrupted&&(r?.exit_code==null||r.exit_code===0)){
    recordTrial(input,state,id);
    const kind=видДействия(input,root,{});
-   if(kind==='поиск'&&completedSearch(input,root))записатьДействие(state,id,'поиск','local', {verified:true,...(/^exec-[a-f0-9-]{36}$/i.test(input.tool_use_id??"")?{nativeCall:input.tool_use_id}:{}),queryHash:hash(String(t.command??''))});
+   if(kind==='поиск'&&completedSearch(input,root))записатьДействие(state,id,'поиск','local', {verified:true,...(/^(?:exec-[a-f0-9-]{36}|(?:call_|toolu_|tool_)[a-z0-9_-]{6,160})$/i.test(input.tool_use_id??"")?{nativeCall:input.tool_use_id}:{}),queryHash:hash(String(t.command??''))});
    if(kind==='правка'&&целиКода(input).length)записатьДействие(state,id,'правка','code',{код:true});
    if(tool==='WebFetch'&&r?.ok===true&&typeof r.content==='string'&&r.content.trim()&&!r.redirected&&
      [r.status,r.statusCode,r.code].every(x=>x==null||/^2\d\d$/.test(String(x)))){
