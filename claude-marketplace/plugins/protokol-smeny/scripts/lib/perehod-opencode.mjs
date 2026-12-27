@@ -22,10 +22,9 @@ export function транспортOpenCode(ctx, { source, effectiveAgent, refres
     nativeUI: true, freshRoot: true, preserveSettings: true, refresh, readEntry,
     async create(plan) {
       if (plan.sourceID !== original.id || plan.cwd !== original.cwd || plan.permissionsFingerprint !== original.permissionsFingerprint) throw new Error("Source plan mismatch");
-      // parentID/fork/history не передаются. Права копируются явно, а не теряются на default.
+      // Session creation uses the destination policy. Never export session grants.
       return ctx.session.create({
         title: "Продолжение смены", model: structuredClone(source.model), agent: original.agent,
-        ...(source.permissions === undefined ? {} : { permissions: structuredClone(source.permissions) }),
         metadata: { protocolTransfer: { sourceID: original.id, key: plan.key, ...(plan.knowledgeTransfer ? { knowledgeTransfer: plan.knowledgeTransfer } : {}) } },
       });
     },

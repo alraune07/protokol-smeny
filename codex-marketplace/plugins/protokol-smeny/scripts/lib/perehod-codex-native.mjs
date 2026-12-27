@@ -404,7 +404,7 @@ export function прочестьОкноПереходаCodex(input, { home = pr
           unmatched = 0;
         }
         const words=(p.item.content??[]).map(x=>x.text??"").join("").trim();
-        if (words && !/^(?:This is an app-generated request|<hook_prompt|<codex_delegation|# AGENTS\.md instructions)/.test(words)) ownerAt=at;
+        if (words && !/^(?:This is an app-generated request|<hook_prompt|<codex_delegation|# AGENTS\.md instructions)/.test(words)) { ownerAt=at; undatedStop=false; }
         if (!at) return null;
         lastUserAt = Math.max(lastUserAt, at);
       }
@@ -454,7 +454,7 @@ export function прочестьОкноПереходаCodex(input, { home = pr
       }
       if (row.type === "event_msg" && ["turn_aborted", "turn_cancelled"].includes(p.type)) {
         cancelled=true;
-        undatedStop=!at;
+        undatedStop ||= !at;
         // Order is known even if the cancellation timestamp is missing.
         ownerAt=0;
         cancelledAt=Math.max(cancelledAt,at||lastUserAt);

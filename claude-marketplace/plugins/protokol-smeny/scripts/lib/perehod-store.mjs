@@ -17,11 +17,15 @@ export function хранилищеПереходов(root) {
     return path;
   };
   return {
-    async reserveSource(client, sourceID, key) {
+    async reserveSource(client, sourceID, key, returnedKey) {
       // The per-epoch key changes on resume. This independent lock never
       // changes with epoch and is obtained only at the side-effect boundary.
       const id = createHash("sha256").update(JSON.stringify(["source",client,physical,sourceID])).digest("hex");
-      return this.reserve(id, {phase:"source-reserved", sourceID, key});
+      const value={phase:"source-reserved",sourceID,key};
+      if (!returnedKey) return this.reserve(id,value);
+      if (client!=="codex" || key===returnedKey) return false;
+      // Rotate the reservation only if it still points at this exact closed cycle.
+      return await this.write(id,value,{expectedPhase:"source-reserved",expectedKey:returnedKey})===value;
     },
     async read(key) {
       const path = file(key);
@@ -48,7 +52,7 @@ export function хранилищеПереходов(root) {
       finally { closeSync(fd); }
       return true;
     },
-    async write(key, value, { expectedPhase, expectedCallID, expectedExitAt, expectedPending, ackFirstTool=false, recordRead=false, confirmRead=false, returnUnclaimed=false, acceptContext=false } = {}) {
+    async write(key, value, { expectedKey, expectedPhase, expectedCallID, expectedExitAt, expectedPending, ackFirstTool=false, recordRead=false, confirmRead=false, returnUnclaimed=false, acceptContext=false } = {}) {
       const lock = file(key) + ".lock"; let fd;
       // Критическая секция целиком синхронна. Между процессами — wx, после аварии
       // занятый lock не даёт разрешения перезаписать состояние или создать окно заново.
@@ -83,7 +87,7 @@ export function хранилищеПереходов(root) {
              previous.exitAt!==expectedExitAt || !previous.successorID ||
              !(["created","prompted"].includes(previous.phase) ||
                (previous.phase==="entered" && previous.firstToolPending===true)))return previous;
-          const returned={...previous,action:"create",phase:"returned",firstToolPending:false,reason:"source-changed-before-use",autoResume:value.autoResume===true};
+          const returned={...previous,...(previous.client==="opencode" && value.returnID ? {returnID:value.returnID}:{}),action:"create",phase:"returned",firstToolPending:false,reason:"source-changed-before-use",autoResume:value.autoResume===true};
           записатьСостояние(path,JSON.stringify(returned)+"\n");
           return returned;
         }
@@ -113,7 +117,8 @@ export function хранилищеПереходов(root) {
         }
         if (previous?.phase === "entered" || previous?.phase === "returned" ||
             (expectedPending!==undefined && previous?.pendingAdmission!==expectedPending)) return previous;
-        if ((expectedExitAt !== undefined && previous?.exitAt !== expectedExitAt) ||
+        if ((expectedKey !== undefined && (previous?.key!==expectedKey || previous.sourceID!==value.sourceID)) ||
+            (expectedExitAt !== undefined && previous?.exitAt !== expectedExitAt) ||
             (expectedPhase !== undefined && previous?.phase !== expectedPhase) ||
             (expectedCallID !== undefined && previous?.callID !== expectedCallID)) return previous;
         записатьСостояние(path, JSON.stringify(value) + "\n");

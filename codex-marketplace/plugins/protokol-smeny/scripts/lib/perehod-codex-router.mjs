@@ -158,10 +158,10 @@ export async function переходDesktopCodex(input,options={}) {
         try{a=(options.evidence ?? прочестьОкноПереходаCodex)(options.prepare?options.prepare(sender):sender);}
         catch{a=null;}
         if(a?.id===link.sourceID){
-          if(!validTime(a.lastUserAt??0) || !validTime(a.cancelledAt??0))return false;
+          if(!validTime(a.ownerAt??0) || !validTime(a.cancelledAt??0))return false;
           const stopAt=a.undatedStop || (a.cancelled && !a.cancelledAt)
             ? Math.ceil(statSync(link.sourceTranscript).mtimeMs) : 0;
-          const sourceAt=Math.max(a.lastUserAt??0,a.cancelledAt??0,stopAt);
+          const sourceAt=Math.max(a.ownerAt??0,a.cancelledAt??0,stopAt);
           confirmedChange=sourceAt>=window.ownerAt;
           after=Math.max(after,sourceAt);
         }else {
@@ -215,6 +215,10 @@ export async function reconcileDenial(input,record,store){
  }
  return true
 }
+function stoppedAfter(source,ticket){
+  return source.cancelled || source.undatedStop ||
+    (source.cancelledAt!=null && (!Number.isSafeInteger(source.cancelledAt) || source.cancelledAt>=ticket.exitAt));
+}
 async function routeTransfer(input, { prepare = value => value, evidence = прочестьОкноПереходаCodex, proofs = свидетельстваПолногоCodex, projectTrusted = false, policy = политикаПерехода, storeFor = хранилищеПереходов } = {}) {
   const event = input.hook_event_name, tool = name(input);
   if (!["PostToolUse", "PreToolUse", "Stop"].includes(event)) return null;
@@ -223,7 +227,7 @@ async function routeTransfer(input, { prepare = value => value, evidence = пр�
   const folder = join(cwd, ".protokol/sostoyanie");
   const records = existsSync(folder) ? readdirSync(folder).filter(n => /^perehod-[a-f0-9]{64}\.json$/.test(n))
     .map(n => обычныйJSON(join(folder, n), 16384)).filter(r => r && (r.client === "codex" || (r.client == null && uuid(r.sourceID)))) : [];
-  const pending = records.filter(r => r.sourceID === input.session_id && r.cwd === cwd && r.action === "create" && r.phase !== "entered");
+  const pending = records.filter(r => r.sourceID === input.session_id && r.cwd === cwd && r.action === "create" && !["entered","returned"].includes(r.phase));
   if (pending.length > 1) return event === "PreToolUse" && isCreate ? deny("Несколько эпох перехода требуют сверки; повторное создание запрещено.") : null;
   let record = pending[0];
   if(record?.phase==="creating" && authorization && !isCreate && !input.agent_id && !input.reason &&
@@ -239,7 +243,25 @@ async function routeTransfer(input, { prepare = value => value, evidence = пр�
   // full entry, fresh checkpoint and one-shot Desktop reservation below.
   const returns=records.filter(r=>r.phase==="returned" && r.mode==="context" && r.cwd===cwd &&
     r.action==="create" && (r.sourceID===input.session_id || r.successorID===input.session_id));
-  const previous=returns.length===1 ? returns[0] : null;
+  const back=returns.filter(r=>r.successorID===input.session_id);
+  const previous=back.length===1 ? back[0] : null;
+  const sentBack=returns.filter(r=>r.sourceID===input.session_id);
+  // A return is terminal for the old request. Only the matching native
+  // reservation and confirmed attempt may lead to a separate work cycle.
+  let returnedSource=null;
+  if(sentBack.length){
+    const sourceID=input.session_id, store=storeFor(cwd);
+    const hash=x=>createHash("sha256").update(x).digest("hex");
+    const lock=await store.read(hash(JSON.stringify(["source","codex",cwd,sourceID])));
+    const old=sentBack.find(r=>r.key===lock?.key);
+    if(old && old.client==="codex" && uuid(old.successorID) && old.successorID!==sourceID &&
+       old.reason==="source-changed-before-use" && old.firstToolPending===false &&
+       old.callID && /^[a-f0-9]{64}$/.test(old.key) &&
+       isDeepStrictEqual(lock,{phase:"source-reserved",sourceID,key:old.key}) &&
+       isDeepStrictEqual(await store.read(hash("codex-desktop-create:"+old.key)),
+         {phase:"creating",sourceID,key:old.key,callID:old.callID}))
+      returnedSource=old;
+  }
   const returnedParent=previous && previous.client==="codex" && previous.successorID===input.session_id &&
     uuid(previous.sourceID) && previous.sourceID!==input.session_id && previous.callID &&
     previous.reason==="source-changed-before-use" && previous.firstToolPending===false &&
@@ -256,7 +278,10 @@ async function routeTransfer(input, { prepare = value => value, evidence = пр�
   // Only a confirmed, unused recipient may return ownership. A lost
   // create response is never proof that no window was created.
   const refused = returns.find(r=>r.sourceID===input.session_id) ?? returns[0];
-  const laterCycle = returnedParent && (event!=="PreToolUse" || isCreate);
+  const laterCycle = (returnedSource || (!sentBack.length && returnedParent) ||
+    (record && ["creating","created"].includes(record.phase) && !isCreate) ||
+    (record?.phase==="creating" && event==="PostToolUse" && isCreate)) &&
+    (event!=="PreToolUse" || isCreate);
   if (refused && !laterCycle) {
     if (event==="PreToolUse" && isCreate) return deny("Повторное открытие по возвращённой передаче запрещено.");
     // Даже при возврате получатель может сверить статус исходного окна, не возобновляя дело.
@@ -344,15 +369,16 @@ async function routeTransfer(input, { prepare = value => value, evidence = пр�
     return event === "PreToolUse" && ((isCreate && (record || stockRequest)) || bound || incomingUnknown || unboundCreation) ?
       deny("Нативные настройки входящего окна не подтверждены; существующее или ещё не связанное создание удержано до сверки.") : null;
   }
-  if(returnedParent){
-    const link=returnedParent, prior=native.beforeThreshold;
+  for(const link of [returnedSource,returnedParent].filter(Boolean)){
+    const prior=native.beforeThreshold;
     let closed=0;
     try{closed=Math.ceil(statSync(join(folder,"perehod-"+link.key+".json")).mtimeMs)}catch{}
     const marks=[link.exitAt,link.enteredAt??0,link.receiverThrough??0,link.createdAtVerified??0,
                  native.cancelledAt??0,prior?.ownerAt,prior?.lowAt,native.thresholdAt];
     const fresh=closed>0 && link.exitAt>0 && marks.every(v=>Number.isSafeInteger(v)&&v>=0) &&
       native.id===input.session_id && native.cwd===cwd && !native.parentID &&
-      native.delivery?.sourceID===link.sourceID && native.delivery.text===поручениеНовогоCodex(link) &&
+      (link===returnedSource ? (!record || record.key!==link.key) :
+        native.delivery?.sourceID===link.sourceID && native.delivery.text===поручениеНовогоCodex(link)) &&
       prior.ownerAt>Math.max(closed,link.exitAt,link.enteredAt??0,link.receiverThrough??0,
                              link.createdAtVerified??0,native.cancelledAt??0) &&
       prior.lowAt>Math.max(closed,link.enteredAt??0) &&
@@ -397,7 +423,7 @@ async function routeTransfer(input, { prepare = value => value, evidence = пр�
     if(isCreate)return deny("Первый шаг получателя не может открывать новое окно.");
     const a=evidence(prepare({...input,session_id:ticket.sourceID,transcript_path:ticket.sourceTranscript}),
       {threshold,since:ticket.exitAt});
-    const unchanged=native.lastUserAt===ticket.receiverThrough && a && a.id===ticket.sourceID && a.epoch===ticket.epoch && !a.cancelled && !a.limited &&
+    const unchanged=native.lastUserAt===ticket.receiverThrough && a && a.id===ticket.sourceID && a.epoch===ticket.epoch && !stoppedAfter(a,ticket) && !a.limited &&
       a.lastUserAt===ticket.reviewedThrough && a.control?.collaboration_mode?.mode!=="plan" &&
       a.control?.permission_mode!=="plan" && matchesTicket(a,ticket) && !a.parentID &&
       a.model?.id===ticket.model.id && a.model.providerID===ticket.model.providerID && a.effort===ticket.effort &&
@@ -428,7 +454,7 @@ async function routeTransfer(input, { prepare = value => value, evidence = пр�
     const ack=await store.write(ticket.key,ticket,{ackFirstTool:true,expectedExitAt:ticket.exitAt});
     return ack?.phase==="entered" && ack.firstToolPending===false?null:deny("Не подтверждён первый шаг получателя.");
   }
-  const incoming = records.filter(r => r!==returnedParent && r.action==="create" && r.phase !== "entered" && r.cwd === cwd && native.delivery?.sourceID === r.sourceID && native.delivery.text === поручениеНовогоCodex(r));
+  const incoming = records.filter(r => r!==returnedParent && (r.phase!=="returned" || r.successorID===native.id) && r.action==="create" && r.phase !== "entered" && r.cwd === cwd && native.delivery?.sourceID === r.sourceID && native.delivery.text === поручениеНовогоCodex(r));
   const declared = claimData(native.delivery?.text);
   const completedIncoming = declared && records.some(r => r.phase === "entered" && r.sourceID === native.delivery.sourceID && r.sourceID === declared[1] && r.key === declared[2] && r.successorID === native.id);
   if ((bound || (declared && !completedIncoming)) && !incoming.length)
@@ -470,7 +496,7 @@ async function routeTransfer(input, { prepare = value => value, evidence = пр�
     const sourceWindow = source.sourceTranscript ? evidence(prepare({ ...input, session_id: source.sourceID, transcript_path: source.sourceTranscript }),
       { ignoreUserText: source.continuationReason ? [source.continuationReason] : [], threshold, since:source.exitAt }) : null;
     if (!sourceWindow || sourceWindow.id !== source.sourceID || sourceWindow.epoch !== source.epoch ||
-        sourceWindow.cancelled || sourceWindow.limited || sourceWindow.control?.collaboration_mode?.mode === "plan" ||
+        stoppedAfter(sourceWindow,source) || sourceWindow.limited || sourceWindow.control?.collaboration_mode?.mode === "plan" ||
         !matchesTicket(sourceWindow,source) ||
         sourceWindow.model.id !== source.model.id || sourceWindow.model.providerID !== source.model.providerID ||
         sourceWindow.effort !== source.effort || sourceWindow.agent !== source.agent)
@@ -513,7 +539,7 @@ async function routeTransfer(input, { prepare = value => value, evidence = пр�
   if (modeDenied) return event === "PreToolUse" && isCreate && record ? deny("Переход отменён или не разрешён в этом режиме.") : null;
   let proof = await proofs(cwd, input.session_id) ??
     await свидетельстваПроектногоCodex(cwd, input.session_id, native, { trusted: projectTrusted });
-  if(returnedParent && !(proof?.entry?.full===true && proof.entry.accepted===true &&
+  if((returnedSource || returnedParent) && !(proof?.entry?.full===true && proof.entry.accepted===true &&
       proof.entry.id===native.id && proof.entry.cwd===cwd && proof.entry.at>=native.epochAt &&
       Number.isSafeInteger(proof.entry.at) && proof.entry.at<=Date.now()))
     return event==="PreToolUse" && isCreate ? deny("Пройди собственный вход после сжатия и заново сохрани точку. Старый переход не повторяй.") :
@@ -533,10 +559,12 @@ async function routeTransfer(input, { prepare = value => value, evidence = пр�
         if(!command)return rejectBeforeEntry("Путь к точке недоступен.");
         extra+="\n"+readHint(command);
       }
-      const saved = await store.write(source.key, { ...source, ...accepted, enteredAt:proof.entry.at,pendingAdmission:false,reviewedThrough,firstToolPending:!!notice,requiresRead:!!notice,receiverThrough:native.lastUserAt,
-        successorPermissionsFingerprint:native.permissionsFingerprint },
+      const admission = { ...source, ...accepted, enteredAt:proof.entry.at,pendingAdmission:false,reviewedThrough,firstToolPending:!!notice,requiresRead:!!notice,receiverThrough:native.lastUserAt,
+        successorPermissionsFingerprint:native.permissionsFingerprint };
+      // write returns our object only for a successful compare-and-set.
+      const saved = await store.write(source.key,admission,
         {expectedPhase:"created",expectedCallID:source.callID,expectedExitAt:source.exitAt});
-      if (saved?.phase!=="entered" || saved.successorID!==native.id)
+      if (saved!==admission || saved?.phase!=="entered" || saved.successorID!==native.id)
         return event==="PreToolUse" ? deny("Сверь запись входа. Повторное создание запрещено.") : null;
       if (notice) {
         if(event==="Stop")return {decision:"block",reason:notice+extra};
@@ -583,7 +611,7 @@ async function routeTransfer(input, { prepare = value => value, evidence = пр�
       proof?.entry?.full && proof.entry.accepted && proof.entry.id===native.id &&
       proof.entry.cwd===cwd && proof.entry.at>=native.epochAt && !unknownAttempt &&
       !native.cancelled && !native.limited && !native.parentID &&
-      !records.some(r=>r.sourceID===native.id && r.phase==="source-reserved") &&
+      !records.some(r=>r.sourceID===native.id && r.phase==="source-reserved" && r.key!==returnedSource?.key) &&
       (event==="PostToolUse" || event==="Stop")) {
     const retired=await store.write(record.key,{...record,phase:"not-created",action:"cancelled",
       reason:"unused-request-before-compact"},{expectedPhase:"requested",expectedExitAt:record.exitAt});
@@ -613,7 +641,7 @@ async function routeTransfer(input, { prepare = value => value, evidence = пр�
     const receipt = передачаКонтекста(native, proof, { seal: !record && ["PostToolUse","Stop"].includes(event), plan:record });
     if (receipt) proof = { ...proof, receipt };
     else if (record?.phase==="requested" && record.mode==="context" && native.lastUserAt>record.exitAt &&
-        !unknownAttempt && !records.some(r=>r.sourceID===native.id && r.phase==="source-reserved") &&
+        !unknownAttempt && !records.some(r=>r.sourceID===native.id && r.phase==="source-reserved" && r.key!==returnedSource?.key) &&
         (event==="PostToolUse" || event==="Stop") && Array.isArray(native.background) && !native.background.length) {
       // A late owner message came between sealing and create. Re-read the point.
       // Never refresh a reservation, an unknown attempt or a changed profile.
@@ -652,11 +680,12 @@ async function routeTransfer(input, { prepare = value => value, evidence = пр�
   }
   const current = входМерки(native, proof, authorization, { projectTrusted, repeat: input.stop_hook_active === true });
   if(rearmed)current.session.rearmed=true;
+  if(returnedSource)current.returnedKey=returnedSource.key;
   const valid = оценитьПереход(current).action === "create";
   // Only an unused request. An in-flight or unknown attempt must never
   // become retryable, even if the quota changes after dispatch.
   const unused=record?.phase==="requested" && record.mode==="context" && !record.callID &&
-    !unknownAttempt && !records.some(r=>r.sourceID===native.id && r.phase==="source-reserved");
+    !unknownAttempt && !records.some(r=>r.sourceID===native.id && r.phase==="source-reserved" && r.key!==returnedSource?.key);
   if(unused && native.limited){
     const note="Лимит Codex исчерпан. Создание не запускалось. Сохрани это окно и точку. Не запускай модель до восстановления лимита. После восстановления сверь последнее поручение и дождись штатного сигнала.";
     if(event==="PostToolUse" && tool==="list_projects")return context(event,note);

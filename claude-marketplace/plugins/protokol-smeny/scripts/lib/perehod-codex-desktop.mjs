@@ -71,7 +71,7 @@ export async function связатьПроектDesktop(plan, response, store, p
 export async function разрешитьСозданиеDesktop(plan, input, args, callID, store) {
   if (plan?.phase !== "requested" || !plan.projectID || typeof callID !== "string" || !callID ||
       !same(plan, input) || !isDeepStrictEqual(args, аргументыНовогоCodex(plan, plan.projectID))) return wait("create-not-authorized");
-  if (store.reserveSource && !await store.reserveSource("codex", plan.sourceID, plan.key)) return wait("source-already-reserved");
+  if (store.reserveSource && !await store.reserveSource("codex", plan.sourceID, plan.key, input.returnedKey)) return wait("source-already-reserved");
   if (!await store.reserve(ключПопыткиDesktop(plan.key), { phase: "creating", sourceID: plan.sourceID, callID, key: plan.key })) return wait("create-already-attempted");
   const committed = await store.write(plan.key, { ...plan, phase: "creating", callID }, { expectedPhase: "requested", expectedExitAt: plan.exitAt });
   if (committed?.phase !== "creating" || committed.callID !== callID) return wait("phase-changed");

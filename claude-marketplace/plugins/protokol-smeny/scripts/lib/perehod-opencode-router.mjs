@@ -3,7 +3,7 @@ import { lineage } from "./continuity.mjs";
 import { join } from "node:path";
 import { eventForLine } from "./research-events.mjs";
 import { release as checkPackage } from "./review-pair.mjs";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { realpathSync, readdirSync, statSync } from "node:fs";
 import { профильOpenCode, роднойСтартOpenCode, свидетельстваOpenCode, работаOpenCode, свежестьСдачиOpenCode, пишетВСостояниеПерехода } from "./perehod-opencode-profiles.mjs";
 import { папкаСостояния, записатьСостояние } from "./sostoyanie.mjs";
@@ -88,16 +88,17 @@ export function роутерПереходаOpenCode(ctx, directory, { projectTr
     } catch { return false; }
   }
   async function returnUnused(record) {
-    const saved=await хранилищеПереходов(cwd).write(record.key,record,
+    const returnID=randomUUID();
+    const saved=await хранилищеПереходов(cwd).write(record.key,{...record,returnID},
       {returnUnclaimed:true,expectedExitAt:record.exitAt});
     if(saved?.phase!=="returned")return false;
     // The local check may itself write a return after the owner's request.
     // Only the exact receipt observed here can use the live sender boundary.
-    if(record.phase==="entered" && record.firstToolPending===true &&
+    if(saved.returnID===returnID && record.phase==="entered" && record.firstToolPending===true &&
        saved.sourceID===record.sourceID && saved.successorID===record.successorID &&
        saved.exitAt===record.exitAt && saved.key===record.key){
       const path=join(папкаСостояния(cwd),"perehod-"+record.key+".json");
-      returnedHere.set(record.key,statSync(path).mtimeMs);
+      returnedHere.set(record.key,{returnID,time:statSync(path).mtimeMs});
     }
     return true;
   }
@@ -274,17 +275,30 @@ export function роутерПереходаOpenCode(ctx, directory, { projectTr
         }catch{
           if(plan.phase!=="returned")return true;
         }
-        if(plan.phase==="returned"){
-          const time=statSync(join(папкаСостояния(cwd),"perehod-"+tag.key+".json")).mtimeMs;
-          if(!liveBoundary || returnedHere.get(tag.key)!==time)
-            after=Math.max(after,Math.ceil(time));
-        }
         after=Math.max(after,seenStops.get(id)??0,remember(seenStops,tag.sourceID),remember(seenRequests,tag.sourceID));
-        return !messages.some(m=>m.type==="user" && Number.isSafeInteger(m.time?.created) &&
+        const request=messages.filter(m=>m.type==="user" && Number.isSafeInteger(m.time?.created) &&
           m.time.created>after && m.content?.some(part=>
           part.type==="text" && !part.synthetic && typeof part.text==="string" &&
           !(m===firstUser && /^Войди в смену\.?$/i.test(part.text.trim())) &&
-          part.text.trim() && !/^(?:This is an app-generated request|Stop hook feedback:|<hook_prompt)/i.test(part.text.trim())));
+          part.text.trim() && !/^(?:This is an app-generated request|Stop hook feedback:|<hook_prompt)/i.test(part.text.trim())))
+          .sort((a,b)=>b.time.created-a.time.created)[0];
+        if(!request)return true;
+        if(plan.phase!=="returned")return false;
+        const path=join(папкаСостояния(cwd),"perehod-"+tag.key+".json");
+        const time=statSync(path).mtimeMs;
+        if(request.time.created>Math.ceil(time))return false;
+        if(!plan.returnID)return true;
+        // The owner's command can cause its own return. A restart may honor only
+        // that command, after all more recent cancellations and requests above.
+        const claim=createHash("sha256").update(JSON.stringify([
+          "direct-after-return",cwd,tag.key,tag.sourceID,id,plan.exitAt,plan.enteredAt,
+          plan.returnID,time,request.time.created,request.id??null
+        ])).digest("hex");
+        const store=хранилищеПереходов(cwd);
+        const here=returnedHere.get(tag.key);
+        if(liveBoundary && here?.time===time && here.returnID===plan.returnID)
+          await store.reserve(claim,{phase:"direct-after-return"});
+        return (await store.read(claim))?.phase!=="direct-after-return";
       }catch{return true;}
     },
     async trackTransfer(id,sourceOnly) {
