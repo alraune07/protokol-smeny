@@ -12,6 +12,7 @@
  * Держит ход так же, как рабочая сверка линий protokol-smeny-public: причина в поток ошибок и код 2 (проверено живьём —
  * «Stop hook feedback»). Предохранитель от круга: один род держания — один раз на ход.
  */
+import { createHash as eventHash } from "node:crypto";
 import { appendFileSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { ПАПКА_СОСТОЯНИЯ, папкаСостояния, записатьСостояние, прочестьМетку, чистыйНомер } from "./sostoyanie.mjs";
@@ -73,10 +74,20 @@ function одиночноеДействие(вход, корень, н) {
 
 export function записатьДействие(корень, сессия, вид, что, доп = {}) {
   if (!вид || !чистыйНомер(сессия)) return;
-  if (доп.nativeCall && (вид==="поиск"||вид==="испытание") &&
-      прочестьУчёт(корень,сессия).some(x=>x.вид===вид&&x.nativeCall===доп.nativeCall))return;
   папкаСостояния(корень);
-  appendFileSync(файлУчёта(корень, сессия), JSON.stringify({ когда: Date.now(), вид, что: String(что || "").slice(0, 400), ...доп }) + "\n", "utf8");
+  const file=файлУчёта(корень,сессия);
+  let lock;
+  if (доп.nativeCall && (вид==="поиск"||вид==="испытание")) {
+    // One writer for this tool event. Distinct calls do not share the claim.
+    const key=eventHash("sha256").update(JSON.stringify([file,вид,доп.nativeCall])).digest("hex");
+    lock=join(корень,ПАПКА_СОСТОЯНИЯ,"event-"+key+".lock");
+    try { writeFileSync(lock,"",{flag:"wx",mode:0o600}); }
+    catch(e){if(e.code==="EEXIST")return;throw e}
+  }
+  try{
+    if(lock&&прочестьУчёт(корень,сессия).some(x=>x.вид===вид&&x.nativeCall===доп.nativeCall))return;
+    appendFileSync(file, JSON.stringify({ когда: Date.now(), вид, что: String(что || "").slice(0, 400), ...доп }) + "\n", "utf8");
+  }finally{if(lock)rmSync(lock,{force:true})}
 }
 
 export function прочестьУчёт(корень, сессия) {
