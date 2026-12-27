@@ -42,6 +42,13 @@ test('successful shell search retains the original receipt',()=>{
  assert.equal(search(event(stdout,{running:true})),false)
  assert.equal(event({output:stdout,metadata:{exit:7}}).exit_code,7)
  assert.equal(search(event(stdout,{sessionID:'ses_123',status:'completed'})),true)
+ assert.equal(search(event({output:stdout,exitCode:0,signal:null})),true)
+ for(const flag of [{exitCode:null,signal:'SIGTERM'},{exitCode:null,signalCode:'SIGKILL'},
+   {metadata:{exit:null,signal:'SIGINT'}},{exitCode:null},{signal:'SIGINT'},{signalCode:'SIGTERM'},
+   {metadata:{aborted:true}},{killed:true},{exit_code:0,signal:'SIGTERM'}]){
+   assert.equal(search(event({output:stdout,...flag})),false,JSON.stringify(flag))
+   assert.equal(search(event(stdout,flag)),false,JSON.stringify(flag))
+ }
 })
 const errors=[{exit_code:7},{exitCode:1},{code:2},{exit:3},{error:'failed'},{success:false},{ok:false},{interrupted:true},{cancelled:true},{timed_out:true},{status:'running'},{metadata:{exit:1}},{metadata:{status:'running'}},{metadata:{exitCode:1}},{pending:true},{session_id:1},{sessionId:1},{isError:true},{timedOut:true},{metadata:{state:'failed'}},{metadata:{state:'running'}},{metadata:{exit:1},exitCode:0}]
 for(const flag of errors)test('reject shell outcome '+JSON.stringify(flag),()=>{

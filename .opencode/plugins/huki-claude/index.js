@@ -1238,7 +1238,9 @@ function ответClaude(инструмент, ввод, результат, п
     for (const part of [событие, событие?.metadata, результат, результат?.metadata]) {
       if (!part || typeof part !== "object") continue;
       const unfinished = part !== событие && (part.session_id != null || part.sessionId != null);
-      const failed = unfinished || part.error || part.is_error || part.isError ||
+      const terminated = part.signal || part.signalCode || part.signal_code || part.aborted || part.killed ||
+        ["exit", "exitCode", "exit_code"].some(key => part[key] === null);
+      const failed = unfinished || terminated || part.error || part.is_error || part.isError ||
         part.interrupted || part.cancelled || part.canceled || part.timed_out || part.timedOut ||
         part.pending || part.running || part.success === false || part.ok === false ||
         [part.status, part.state].some(x => x != null && !["completed","success","succeeded","exited",0].includes(x));

@@ -1,6 +1,6 @@
 {
   ".claude-plugin/marketplace.json": "0d9b50aca4aab0d49ac55cfefcd7d7ca59244edbc84faef8b9385b4cae1a8a98",
-  ".opencode/plugins/huki-claude/index.js": "5ff99bf7824153555142d97a679bf1a9bcb036948ac501159a71e9c67fd8c0a7",
+  ".opencode/plugins/huki-claude/index.js": "8225e3f6520cac6ce530a160fca1bc6c4166190d7e18b01d088a486bfb33fb5d",
   "LICENSE": "efc9eb51d97867770104d83b4d1597f7bff2c6a5490e72c294e160a206797482",
   "README.md": "9abb069470d1c6d2a5eda74641ba2faef6b14cc827fd3798c28f0e0d616957d4",
   "SOURCE.txt": "f191f3c75ad69d95e5dea0961a6a4de3d14df93042d1f0dcaea4fd61a71b34f5",
@@ -194,5 +194,5 @@
   "codex-marketplace/plugins/protokol-smeny/skills/postavit/SKILL.md": "3ac38187d7a516c607a298f69c0db7ebfc6a5d60cfdc3b4320bc34f5902456ca",
   "codex-marketplace/plugins/protokol-smeny/skills/vhod/SKILL.md": "2ca37ffbc72ba14ffb98aaef394c16def25c40dc3d71b1888a13ed72495967ad",
   "codex-marketplace/plugins/protokol-smeny/skills/vyhod/SKILL.md": "204f57de6986c601a57951115071fd8cef340fe46ed08f3f0174cc367f924286",
-  "tests/search-status.mjs": "576a6f49308936af497f15d57bfa7fad37e3d92ff956cf68879558e99a8281b3"
+  "tests/search-status.mjs": "3d09ee690f6f085dda552a4062a0f7d46be6f4e92be63e3decbf96ecfcb7be77"
 }
