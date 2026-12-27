@@ -171,7 +171,7 @@ export function читательСкилаCodex(корень, сессия, { п
 }
 
 /** Hosted WebSearch не вызывает PostToolUse. Доказательство берём из событий самого Codex. */
-export function мирИзЗаписиCodex({ сессия, cwd, подходитЗадание = () => true, окружение, дом }) {
+export function мирИзЗаписиCodex({ сессия, cwd, turn, observe, подходитЗадание = () => true, окружение, дом }) {
   const пусто = { задание: 0, походы: [] };
   if (!UUID_ОКНА.test(String(сессия))) return пусто;
   const доверенная = найдиЗаписьCodex({ сессия, cwd, окружение, дом });
@@ -190,13 +190,26 @@ export function мирИзЗаписиCodex({ сессия, cwd, подходи�
     const походы = [];
     const источники = [];
     for (const строка of строки) {
-      if (!строка.includes('"item_completed"') || !/"(?:UserMessage|web\.search)"/.test(строка)) continue;
+      if (!строка.includes('"item_completed"') || !/"(?:UserMessage|CommandExecution|web\.search)"/.test(строка)) continue;
       let з;
       try { з = JSON.parse(строка); } catch { continue; }
       const п = з.payload;
       const когда = Date.parse(з.timestamp);
       if (з.type !== "event_msg" || п?.type !== "item_completed" || п.thread_id !== сессия || !когда) continue;
       const элемент = п.item;
+      if (элемент?.type==="CommandExecution" && typeof observe==="function" && turn && п.turn_id===turn &&
+          элемент.source==="unified_exec_startup" && элемент.status==="completed" && элемент.exit_code===0 &&
+          /^exec-[a-f0-9-]{36}$/i.test(элемент.id)&&Array.isArray(элемент.command)&&typeof элемент.aggregated_output==="string"&&
+          элемент.command.length===3&&typeof элемент.command[2]==="string"&&элемент.command[2].length<=8192&&
+          /^(?:node(?:\.exe)?|protokol-znaem)\s+/iu.test(элемент.command[2])&&
+          typeof элемент.cwd==="string"&&элемент.cwd){
+        const [bin,flag,command]=элемент.command;
+        if(typeof bin!=="string"||!isAbsolute(bin)||!/^(-Command|-c)$/i.test(flag)||
+          !/^(?:powershell|pwsh|bash|sh)(?:[.]exe)?$/i.test(basename(bin)))continue;
+        try{if(!одинКорень(cwd,элемент.cwd))continue}catch{continue}
+        observe({id:элемент.id,когда,command,output:элемент.aggregated_output,tool:/^(?:bash|sh)(?:[.]exe)?$/i.test(basename(bin))?'Bash':'PowerShell'});
+        continue;
+      }
       if (элемент?.type === "Extension" && элемент.kind === "web.search" && элемент.action?.type) {
         походы.push(когда);
         const action=элемент.action;

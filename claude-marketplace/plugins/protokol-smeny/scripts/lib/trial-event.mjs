@@ -43,7 +43,7 @@ export function observedTrial(input){
 }
 export function recordTrial(input,root,session){
  const trial=observedTrial(input);
- if(trial)записатьДействие(root,session,'испытание','node --test',trial);
+ if(trial)записатьДействие(root,session,'испытание','node --test',{...trial,...(/^exec-[a-f0-9-]{36}$/i.test(input.tool_use_id??'')?{nativeCall:input.tool_use_id}:{})});
 }
 
 // Native PostToolUse is emitted after completion. For Codex require the

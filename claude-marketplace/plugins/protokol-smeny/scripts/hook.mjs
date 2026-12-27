@@ -278,9 +278,8 @@ if (событие === "SessionStart") {
     if(steps)записатьШаги(н.корень,сессия,steps,правкаКода);
     else {
     const вид = видДействия(вход, н.корень, настройки);
-    записатьДействие(н.корень, сессия, вид, вход.tool_input?.command || вход.tool_input?.file_path || вход.tool_name, {
-      ...(["Edit","Write"].includes(вход.tool_name) && typeof вход.tool_input?.file_path==="string" ? {файл:вход.tool_input.file_path} : {}),
-      ...(вид==="поиск"?{verified:completedSearch(вход,н.корень),queryHash:createHash("sha256").update(String(вход.tool_input?.command??"")).digest("hex")}:{}),
+    if(вид!=="поиск"||completedSearch(вход,н.корень))записатьДействие(н.корень, сессия, вид, вход.tool_input?.command || вход.tool_input?.file_path || вход.tool_name, {
+      ...(вид==="поиск"?{verified:true,...(/^exec-[a-f0-9-]{36}$/i.test(вход.tool_use_id??"")?{nativeCall:вход.tool_use_id}:{}),queryHash:createHash("sha256").update(String(вход.tool_input?.command??"")).digest("hex")}:{}),
       код: вид === "правка" && правкаКода(вход, true),
       /* инструмент нужен «паре правок» (lib/mir.mjs): правка оболочкой в пару не входит */
       инструмент: String(вход.tool_name || ""),

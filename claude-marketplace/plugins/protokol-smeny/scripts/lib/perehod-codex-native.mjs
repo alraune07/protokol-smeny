@@ -45,6 +45,68 @@ export function входПереходаCodex(input, { line = "", data = process
     return { ...input, границаCodex: epoch ? new Date(epoch).toISOString() : undefined };
   } catch { return input; }
 }
+import {isDeepStrictEqual} from 'node:util';
+export function ownerRequest(text,cwd){
+ if(typeof text!=='string')return false
+ const value=text.normalize('NFC').replace(/\s+/gu,' ').trim().toLowerCase()
+ if(!value||value.length>2048)return false
+ const [first,...tail]=value.split(/[.!]+(?: |$)/u)
+ const rest=tail.join(' ').trim()
+ // A follow-up about recording this permission must never become part of the tool prompt.
+ if(rest&&!/^(?:и )?(?:запиши|закрепи|сохрани|добавь|запомни|прибей)(?: уже)?(?: в протоколе)?(?:, что)? (?:на такие переходы )?(?:мо[её] )?(?:постоянное )?(?:разрешение|согласие)(?: есть априори)?$/u.test(rest))return false
+ const command=first.replace(/^(?:да[, ]+|пожалуйста[, ]+|давай[, ]+)+/u,'')
+ const match=/^(?:(?:разрешаю|подтверждаю|можно|прошу) (?:создать|открыть)|создай|создавай|открой|открывай) (?:новое окно|новый чат)(?: проекта «([^«»\r\n]{1,100})»)?(?: (?:сейчас|здесь|в этом проекте))?(?: и (?:продолжай|продолжи|продолжить) (?:работу|задание|задачу))?$/u.exec(command)
+ if(!match)return false
+ if(!match[1])return true
+ return basename(cwd).normalize('NFC').toLowerCase()===match[1]
+}
+function approvalEvents(rows,id,callID,expected,exitAt,cwd){
+ let denied=0,approval=null,conflict=false,expired=0
+ for(const row of rows){
+   const p=row.payload,it=p?.item,at=Date.parse(row.timestamp)
+   if(denied && at>denied && row.type==='compacted')expired=at
+   if(denied && row.type==='event_msg' && ['turn_aborted','turn_cancelled'].includes(p?.type))approval=null
+   if(row.type!=='event_msg'||p?.type!=='item_completed'||p.thread_id!==id||!it)continue
+   if(it.type==='McpToolCall'&&it.server==='codex_app'&&it.tool==='create_thread'){
+     if(it.id!==callID){if(at>=exitAt||denied)conflict=true;continue}
+     const msg=it.error?.message
+     if(denied||!Number.isSafeInteger(at)||at<exitAt||it.status!=='failed'||it.result!=null||
+        it.duration?.secs!==0||it.duration?.nanos!==0||it.environmentId!=='local'||
+        it.pluginId!=='codex-app-tools@openai-bundled'||!isDeepStrictEqual(it.arguments,expected)||
+        typeof msg!=='string'||!msg.startsWith('This action was rejected due to unacceptable risk.\nReason: ')||
+        !msg.includes('\nDo not bypass this rejection through a workaround or indirect execution.')||
+        !msg.endsWith('ask for explicit approval only if completion requires the rejected action, after explaining its specific risk.'))return null
+     denied=at
+   }
+   if(denied&&it.type==='UserMessage')approval=null
+   if(denied&&at>denied&&it.type==='UserMessage'&&typeof it.client_id==='string'&&it.client_id&&
+      it.content?.length===1&&it.content[0]?.type==='text'&&typeof it.id==='string'&&
+      ownerRequest(it.content[0].text,cwd)){
+      approval={denied,approved:at,message:it.id}
+   }
+ }
+ // After compact the previous request expires permanently. Do not carry consent
+ // or permit the old epoch to try again, even if a stale reader returns.
+ return conflict?null:expired?{denied,expired}:approval
+}
+export function denialProof(input,record,expected){
+ if(!record||record.client!=='codex'||record.mode!=='context'||record.phase!=='creating'||
+    record.action!=='create'||!record.callID||record.successorID||!record.projectID||
+    record.sourceID!==input.session_id||record.cwd!==realpathSync.native(input.cwd)||
+    !Number.isSafeInteger(record.exitAt)||!/^[a-f0-9]{64}$/.test(record.key))return null
+ const path=realpathSync.native(input.transcript_path)
+ const root=realpathSync.native(join(process.env.CODEX_HOME||join(homedir(),'.codex'),'sessions'))
+ const st=lstatSync(path)
+ if(path!==record.sourceTranscript||!path.startsWith(root+sep)||!path.endsWith('-'+record.sourceID+'.jsonl')||
+    !st.isFile()||st.nlink!==1)return null
+ const rows=записи(path,true)
+ try{
+   const first=rows.next().value,m=first?.payload
+   if(first?.type!=='session_meta'||m?.id!==record.sourceID||realpathSync.native(m.cwd)!==record.cwd||
+      m.parent_thread_id||m.forked_from_id||m.attached_to_thread_id||typeof m.source!=='string')return null
+   return approvalEvents(rows,record.sourceID,record.callID,expected,record.exitAt,record.cwd)
+ }finally{rows.return()}
+}
 function relevant(prefix) {
   const types = [...prefix.matchAll(/"type"\s*:\s*"([^"\\]+)"/g)].map(m => m[1]);
   if (["session_meta", "turn_context", "world_state", "compacted"].includes(types[0])) return true;
@@ -57,7 +119,8 @@ function relevant(prefix) {
 /** История может быть сотни МБ. Держим только один ограниченный управляющий JSONL-элемент.
  * Большие reasoning/tool-output строки пропускаем потоково, а неизвестную огромную управляющую строку не принимаем.
  */
-function* записи(file) {
+function* записи(file, review=false) {
+  const keep = text => relevant(text) || (review && text.includes('"type":"McpToolCall"') && text.includes('"type":"item_completed"'));
   const fd = openSync(file, "r");
   try {
     const size = fstatSync(fd).size, chunk = Buffer.alloc(65536);
@@ -69,7 +132,7 @@ function* записи(file) {
         const found = chunk.indexOf(10, start), end = found >= 0 && found < count ? found : count;
         const piece = chunk.subarray(start, end);
         if (prefix.length < 8192) prefix = Buffer.concat([prefix, piece.subarray(0, 8192 - prefix.length)]);
-        if (prefix.length >= 8192 && !relevant(prefix.toString("utf8"))) { skip = true; parts = []; }
+        if (prefix.length >= 8192 && !keep(prefix.toString("utf8"))) { skip = true; parts = []; }
         if (!skip && !oversized) {
           length += piece.length;
           // A compacted event embeds replacement_history. Its body can be
@@ -79,7 +142,7 @@ function* записи(file) {
           else parts.push(Buffer.from(piece));
         }
         if (end < count) {
-          if (relevant(prefix.toString("utf8"))) {
+          if (keep(prefix.toString("utf8"))) {
             if (oversized) throw new Error("Native control record exceeds bounded parser");
             if (!skip && length) {
               const row = JSON.parse(Buffer.concat(parts, length).toString("utf8"));

@@ -166,11 +166,27 @@ function legacy(event, input) {
   return result;
 }
 
+import {completedSearch,observedTrial} from "../scripts/lib/trial-event.mjs";
 function registerWeb(input, projectRoot) {
   const session = input.session_id;
   const start = началоХода(projectRoot, session);
-  const web = мирИзЗаписиCodex({ сессия: session, cwd: input.cwd, путь: input.transcript_path });
+  const seen=new Set(прочестьУчёт(projectRoot,session).map(x=>x.nativeCall).filter(Boolean));
+  const pending=[];
+  function observe({id,когда,command,output,tool}){
+    if(когда<start||когда>Date.now()+1000||seen.has(id))return;
+    const event={cwd:input.cwd,tool_name:tool,tool_input:{command},tool_response:{exit_code:0,output}};
+    if(completedSearch(event,input.cwd))pending.push(['поиск',{когда,nativeCall:id,verified:true,queryHash:hash(command)}]);
+    else {
+      const trial=observedTrial(event);
+      if(trial)pending.push(['испытание',{когда,nativeCall:id,...trial}]);
+    }
+  }
+  const web = мирИзЗаписиCodex({ сессия: session, cwd: input.cwd, turn:input.turn_id, observe });
   const since = Math.max(start, web.задание);
+  for(const [kind,row] of pending)if(row.когда>=since&&!seen.has(row.nativeCall)){
+    записатьДействие(projectRoot,session,kind,"Codex completed",row);
+    seen.add(row.nativeCall);
+  }
   if(since>start&&!прочестьУчёт(projectRoot,session).some(x=>x.вид==="поручение"&&x.когда===since))
     записатьДействие(projectRoot,session,"поручение","Codex",{когда:since});
   const registered = new Set(прочестьУчёт(projectRoot, session).filter(row => row.вид === "мир").map(row => row.когда+":"+(row.sourceHash||"")));

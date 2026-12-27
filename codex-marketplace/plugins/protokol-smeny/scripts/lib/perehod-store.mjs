@@ -31,7 +31,19 @@ export function хранилищеПереходов(root) {
     async reserve(key, value) {
       const path = file(key); let fd;
       try { fd = openSync(path, "wx"); }
-      catch (error) { if (error.code === "EEXIST") return false; throw error; }
+      catch (error) { if (error.code === "EEXIST") {
+        // A tombstone is reusable once, with its own call-id as CAS token.
+        const prior=await this.read(key);
+        if(prior?.phase!=="review-declined" || !prior.callID || prior.sourceID!==value.sourceID ||
+           !["source-reserved","requested","creating"].includes(value.phase) || !prior.audit)return false;
+        const audit=await this.read(prior.audit);
+        if(audit?.phase!=="review-audit" || audit.key!==prior.key || audit.callID!==prior.callID ||
+           audit.sourceID!==prior.sourceID || !audit.denied)return false;
+        if(audit.expired){
+          if(value.phase!=="source-reserved" || value.key===prior.key || audit.expired<=audit.denied)return false;
+        }else if(!audit.approved || audit.approved<=audit.denied)return false;
+        return await this.write(key,value,{expectedPhase:prior.phase,expectedCallID:prior.callID})===value;
+      } throw error; }
       try { writeFileSync(fd, JSON.stringify(value) + "\n", "utf8"); fsyncSync(fd); }
       finally { closeSync(fd); }
       return true;

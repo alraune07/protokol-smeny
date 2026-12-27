@@ -40,7 +40,7 @@ export async function запроситьDesktop(input, store) {
   const plan = оценитьПереход(input);
   if (plan.action !== "create" || input.session.client !== "codex") return plan;
   const previous = await store.read(plan.key);
-  if (previous) return previous.phase === "entered" ? { action: "done", successorID: previous.successorID } : wait("already-requested");
+  if (previous && previous.phase!=="review-declined") return previous.phase === "entered" ? { action: "done", successorID: previous.successorID } : wait("already-requested");
   if (!await store.reserve(plan.key, { ...plan, client: "codex", phase: "requested", ...(input.session.rearmed ? {rearmed:true}:{}), epoch: input.session.epoch, sourceTranscript: input.session.transcript })) return wait("reserved");
   return { ...plan, action: "request-desktop", reason:
     (plan.mode === "context" ? "Контекст сохранён. Полная сдача и проверки выпуска остаются отдельными. " : "Смена штатно сдана после собственного порога. ") +
