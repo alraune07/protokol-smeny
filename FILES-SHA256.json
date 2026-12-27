@@ -194,5 +194,5 @@
   "codex-marketplace/plugins/protokol-smeny/skills/postavit/SKILL.md": "3ac38187d7a516c607a298f69c0db7ebfc6a5d60cfdc3b4320bc34f5902456ca",
   "codex-marketplace/plugins/protokol-smeny/skills/vhod/SKILL.md": "2ca37ffbc72ba14ffb98aaef394c16def25c40dc3d71b1888a13ed72495967ad",
   "codex-marketplace/plugins/protokol-smeny/skills/vyhod/SKILL.md": "204f57de6986c601a57951115071fd8cef340fe46ed08f3f0174cc367f924286",
-  "tests/search-status.mjs": "c1d0c9ca92d5407ad6cd4f9596eeaaf6e40450490c5325a9515b97d0b33f4b62"
+  "tests/search-status.mjs": "576a6f49308936af497f15d57bfa7fad37e3d92ff956cf68879558e99a8281b3"
 }

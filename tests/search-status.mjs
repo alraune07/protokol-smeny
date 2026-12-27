@@ -38,6 +38,10 @@ test('successful shell search retains the original receipt',()=>{
  assert.equal(search(event({output:stdout,metadata:{status:'completed',exit:0}})),true)
  assert.equal(search(event({output:'',exit_code:0})),false)
  assert.equal(search(event({output:stdout,exit_code:0})),true)
+ assert.equal(search(event({output:stdout,running:true})),false)
+ assert.equal(search(event(stdout,{running:true})),false)
+ assert.equal(event({output:stdout,metadata:{exit:7}}).exit_code,7)
+ assert.equal(search(event(stdout,{sessionID:'ses_123',status:'completed'})),true)
 })
 const errors=[{exit_code:7},{exitCode:1},{code:2},{exit:3},{error:'failed'},{success:false},{ok:false},{interrupted:true},{cancelled:true},{timed_out:true},{status:'running'},{metadata:{exit:1}},{metadata:{status:'running'}},{metadata:{exitCode:1}},{pending:true},{session_id:1},{sessionId:1},{isError:true},{timedOut:true},{metadata:{state:'failed'}},{metadata:{state:'running'}},{metadata:{exit:1},exitCode:0}]
 for(const flag of errors)test('reject shell outcome '+JSON.stringify(flag),()=>{
