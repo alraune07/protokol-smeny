@@ -531,7 +531,7 @@ export function роутерПереходаOpenCode(ctx, directory, { projectTr
           else return null;
         }
         if (!proof?.entry || proof.entry.id !== id || proof.entry.cwd !== cwd || proof.entry.full !== true || proof.entry.accepted !== true || !proof.receipt || !Number.isSafeInteger(proof.entry.at) || proof.entry.at < epoch.epochAt || proof.entry.at > proof.receipt.at) return null;
-        const receipt=proof.receipt.mode==="context" ? proof.receipt : передачаШтатнойСдачи(native,proof);
+        const receipt=proof.receipt.mode==="context" ? proof.receipt : передачаШтатнойСдачи({...native,client:"opencode"},proof);
         if(!receipt)return null;
         let lastWriteAt=proof.lastWriteAt;
         if((proof.profile!=="portable" && receipt.mode!=="context")||receipt.ordinaryExit){
