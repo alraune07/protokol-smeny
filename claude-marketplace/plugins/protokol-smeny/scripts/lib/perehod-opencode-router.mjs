@@ -440,7 +440,7 @@ export function роутерПереходаOpenCode(ctx, directory, { projectTr
       }
       // Reopening the sender to inspect it is not itself an amendment.
       // Keep the sealed source evidence until return or the first work claim.
-      if(reason==="resume" && load(id)?.context && await this.retired(id,true))return;
+      if(reason==="resume" && load(id)?.thresholdAt && await this.retired(id,true))return;
       save(id, { id, cwd, epoch: reason + ":" + at, epochAt: at, nativeStartAt });
     },
     async afterTool(id, usage) {
@@ -516,6 +516,11 @@ export function роутерПереходаOpenCode(ctx, directory, { projectTr
           scoped={successorID:previous.successorID,expectedTransfer:previous.knowledgeTransfer};
         }
         let proof = await proofFor(id,scoped);
+        // Before the prompt the new session cannot have claimed its source yet.
+        if (!proof?.receipt && previous?.phase==="created" && previous.noPrompt===true && scoped.successorID) {
+          const unclaimed=await proofFor(id);
+          if (unclaimed?.receipt?.transfer===previous.knowledgeTransfer) proof=unclaimed;
+        }
         if (previous?.mode==="context" || (!previous && epoch.context)) {
           const work=работаOpenCode(messages,id);
           if(!work)return null;
@@ -524,11 +529,6 @@ export function роутерПереходаOpenCode(ctx, directory, { projectTr
             {plan:previous?.ordinaryExit ? previous : epoch.context});
           if(receipt)proof={...proof,receipt,lastWriteAt:Math.max(work.lastWriteAt,proof.lastWriteAt??0)};
           else return null;
-        }
-        if (!proof?.receipt && previous?.phase === "created" && scoped.successorID) {
-          // Before the first prompt B cannot have claimed its source yet. A created record still forbids another create.
-          const unclaimed=await proofFor(id);
-          if (unclaimed?.receipt?.transfer===previous.knowledgeTransfer) proof=unclaimed;
         }
         if (!proof?.entry || proof.entry.id !== id || proof.entry.cwd !== cwd || proof.entry.full !== true || proof.entry.accepted !== true || !proof.receipt || !Number.isSafeInteger(proof.entry.at) || proof.entry.at < epoch.epochAt || proof.entry.at > proof.receipt.at) return null;
         const receipt=proof.receipt.mode==="context" ? proof.receipt : передачаШтатнойСдачи(native,proof);

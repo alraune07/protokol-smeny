@@ -88,7 +88,7 @@ function копияСкилаПодтверждена(проект, имя, ко
 }
 
 /** Связывает нативное событие чтения с исходником либо проверенной адаптацией. */
-function доказательствоЧтенияCodex(строка, имя, корень, сессия, { окружение = process.env, дом = homedir() } = {}, части = false) {
+function доказательствоЧтенияCodex(строка, имя, корень, сессия, { окружение = process.env, дом = homedir(), точныйФайл } = {}, части = false) {
   if (!корень || !сессия || !/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/.test(имя) ||
       строка?.type !== "event_msg" || строка.payload?.type !== "item_completed" ||
       строка.payload.thread_id !== сессия) return false;
@@ -114,15 +114,16 @@ function доказательствоЧтенияCodex(строка, имя, к�
     const файл = realpathSync(resolve(рабочаяПапка, чтение));
     const проект = realpathSync(корень);
     const наПолке = полка => полка && relative(join(полка, имя, "SKILL.md"), файл) === "";
-    const копияCodex = наПолке(join(проект, ".agents", "skills"));
-    if (!копияCodex && !наПолке(join(проект, ".claude", "skills")) && !наПолке(скилыУстановленногоПротокола())) return false;
+    const копияCodex = !точныйФайл && наПолке(join(проект, ".agents", "skills"));
+    if (точныйФайл ? relative(точныйФайл, файл) !== "" :
+      !копияCodex && !наПолке(join(проект, ".claude", "skills")) && !наПолке(скилыУстановленногоПротокола())) return false;
     if (!lstatSync(файл).isFile()) return false;
     const содержимое = readFileSync(файл);
     if (копияCodex && !копияСкилаПодтверждена(проект, имя, содержимое, окружение, дом)) return false;
     const переводСтрок = текст => String(текст ?? "").replace(/^\uFEFF/, "").replaceAll("\r\n", "\n");
     const подлинник = переводСтрок(содержимое.toString("utf8"));
     const вывод = переводСтрок(вызов.aggregated_output);
-    if (!подлинник.startsWith(`---\nname: ${имя}\n`)) return false;
+    if (!точныйФайл && !подлинник.startsWith(`---\nname: ${имя}\n`)) return false;
     if (!диапазон) return подлинник.trimEnd() === вывод.trimEnd();
     // ReadAllLines (Get-Content без -Raw) не добавляет строку за последним переводом.
     const строки = подлинник.replace(/\n$/, "").split("\n");
@@ -171,7 +172,7 @@ export function читательСкилаCodex(корень, сессия, { п
 }
 
 /** Hosted WebSearch не вызывает PostToolUse. Доказательство берём из событий самого Codex. */
-export function мирИзЗаписиCodex({ сессия, cwd, turn, observe, подходитЗадание = () => true, окружение, дом }) {
+export function мирИзЗаписиCodex({ сессия, cwd, turn, observe, observeDocs, подходитЗадание = () => true, окружение, дом }) {
   const пусто = { задание: 0, походы: [] };
   if (!UUID_ОКНА.test(String(сессия))) return пусто;
   const доверенная = найдиЗаписьCodex({ сессия, cwd, окружение, дом });
@@ -190,13 +191,16 @@ export function мирИзЗаписиCodex({ сессия, cwd, turn, observe, 
     const походы = [];
     const источники = [];
     for (const строка of строки) {
-      if (!строка.includes('"item_completed"') || !/"(?:UserMessage|CommandExecution|web\.search)"/.test(строка)) continue;
+      if (!строка.includes('"item_completed"') || !/"(?:UserMessage|CommandExecution|web\.search|McpToolCall)"/.test(строка)) continue;
       let з;
       try { з = JSON.parse(строка); } catch { continue; }
       const п = з.payload;
       const когда = Date.parse(з.timestamp);
       if (з.type !== "event_msg" || п?.type !== "item_completed" || п.thread_id !== сессия || !когда) continue;
       const элемент = п.item;
+      if (элемент?.type === "McpToolCall" && элемент.server === "context7" && элемент.status === "completed" &&
+          (!turn || п.turn_id === turn) && typeof observeDocs === "function" && typeof элемент.id === "string")
+        observeDocs({id:элемент.id,когда,tool:элемент.tool,args:элемент.arguments,result:элемент.result});
       if (элемент?.type==="CommandExecution" && typeof observe==="function" && turn && п.turn_id===turn &&
           элемент.source==="unified_exec_startup" && элемент.status==="completed" && элемент.exit_code===0 &&
           /^exec-[a-f0-9-]{36}$/i.test(элемент.id)&&Array.isArray(элемент.command)&&typeof элемент.aggregated_output==="string"&&

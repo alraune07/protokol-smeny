@@ -7,7 +7,7 @@
  *     кода (N = 5, настройка "мир_порог"); правка журнала, документов и черновика мира не требует;
  *   · справочник (инструменты mcp__context7__*) нужен перед правкой файла, который ввозит ВНЕШНЮЮ библиотеку: имя
  *     пакета — из package.json проекта (зависимости), свои пакеты рабочей области и встроенные модули Node не в счёт;
- *     package.json не нашли — требования справочника нет (иначе правка держалась бы вечно);
+ *     для нового Python-импорта классификация идёт отдельно по синтаксису и источнику модуля;
  *   · справочник миром не считается, мир справочником — тоже: нужны оба.
  * РВ-420: для зарегистрированных проектов прежнее "мир": false больше не отменяет
  * обязательную проверку до правки кода. "context7": false по-прежнему действует.
@@ -18,13 +18,14 @@ import { builtinModules } from "node:module";
 import { dirname, extname, isAbsolute, join, resolve } from "node:path";
 import { прочестьУчёт, началоХода } from "./uchet.mjs";
 import { разобратьЗапись, путиИнструмента, безТелHeredoc } from "./zamok.mjs";
+import { pythonReferenceMissing } from "./python-reference.mjs";
 
 export const РАСШИРЕНИЯ_КОДА = new Set([
   ".js", ".mjs", ".cjs", ".ts", ".mts", ".cts", ".tsx", ".jsx", ".vue", ".svelte",
-  ".py", ".ipynb", ".go", ".rs", ".java", ".kt", ".rb", ".php", ".cs", ".swift", ".c", ".cc", ".cpp", ".h", ".hpp", ".sql",
+  ".py", ".pyw", ".ipynb", ".go", ".rs", ".java", ".kt", ".rb", ".php", ".cs", ".swift", ".c", ".cc", ".cpp", ".h", ".hpp", ".sql",
 ]);
 /* Расширение кода — в КОНЦЕ имени: «eslint.config.js.md» — документ (ревизор-опровергатель 28.09). */
-const КОД_В_КОМАНДЕ = /[\w./\\:-]+\.(?:m?js|cjs|mts|cts|tsx?|jsx|vue|svelte|py|ipynb|go|rs|java|kt|rb|php|cs|swift|c|cc|cpp|h|hpp|sql)(?![\w.])/gi;
+const КОД_В_КОМАНДЕ = /[\w./\\:-]+\.(?:m?js|cjs|mts|cts|tsx?|jsx|vue|svelte|pyw?|ipynb|go|rs|java|kt|rb|php|cs|swift|c|cc|cpp|h|hpp|sql)(?![\w.])/gi;
 
 /*
  * Папки пакетов рабочей области по шаблонам npm: звезда — одна папка, две звезды — любая глубина (до 4), «!…» — исключение
@@ -255,6 +256,11 @@ export function судитьМир(вход, корень, н, сессия, п�
         `последнего слова владельца не звали. Нет Context7 в этой установке — выключи строкой "context7": false в настройках`
       );
     }
+  }
+  if (н.context7 !== false || н.pythonContext7 === true) {
+    const без = pythonReferenceMissing(вход, корень, целиКода(вход), учёт);
+    if (без.length) return "СПЕРВА СПРАВОЧНИК, ПОТОМ ПРАВКА: запроси документацию Context7 " +
+      "(query-docs) по библиотекам Python: " + без.join(", ");
   }
   if(typeof verifyPlan!=='function')return 'ДО ПРАВКИ: недоступна проверка изученного решения';
   return verifyPlan({root:корень,session:сессия,start:начало,events:учёт,files:целиКода(вход).map(path=>resolve(вход.tool_input?.workdir||вход.cwd||корень,path))});

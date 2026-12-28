@@ -12,6 +12,8 @@ import { начатьХод, началоХода, прочестьУчёт, з�
 import { безНевидимых } from "../scripts/lib/chistka.mjs";
 import { записатьСостояние } from "../scripts/lib/sostoyanie.mjs";
 import { когдаСдана } from "../scripts/lib/porog.mjs";
+import { docsLibrary } from "../scripts/lib/python-reference.mjs";
+import { entryAdvice, entryExamHold } from "./entry-skills.mjs";
 import { переходDesktopCodex } from "../scripts/lib/perehod-codex-router.mjs";
 import { контекстПередан } from "../scripts/lib/perehod-konteksta.mjs";
 import { входПереходаCodex } from "../scripts/lib/perehod-codex-native.mjs";
@@ -181,7 +183,12 @@ function registerWeb(input, projectRoot) {
       if(trial)pending.push(['испытание',{когда,nativeCall:id,...trial}]);
     }
   }
-  const web = мирИзЗаписиCodex({ сессия: session, cwd: input.cwd, turn:input.turn_id, observe });
+  function observeDocs({id,когда,tool,args,result}){
+    if(когда<start||когда>Date.now()+1000||seen.has(id))return;
+    const docs=docsLibrary(tool,args,result);
+    if(docs)pending.push(["справочник",{когда,nativeCall:id,docs}]);
+  }
+  const web = мирИзЗаписиCodex({ сессия: session, cwd: input.cwd, turn:input.turn_id, observe, observeDocs });
   const since = Math.max(start, web.задание);
   for(const [kind,row] of pending)if(row.когда>=since&&!seen.has(row.nativeCall)){
     записатьДействие(projectRoot,session,kind,"Codex completed",row);
@@ -277,7 +284,7 @@ function run(input) {
   appendFileSync(join(directory, "события.jsonl"), JSON.stringify(row) + "\n", { encoding: "utf8", mode: 0o600 });
 
   if (event === "PostCompact") {
-    const hint = [recovery(checkpoint, transcript), маршрут].filter(Boolean).join("\n");
+    const hint = [recovery(checkpoint, transcript), маршрут, entryAdvice({cwd})].filter(Boolean).join("\n");
     записатьСостояние(snapshot, hint);
     const restored = profile.есть
       ? legacy("SessionStart", { ...input, source: "compact" }).hookSpecificOutput?.additionalContext
@@ -342,7 +349,18 @@ try {
       if(why){rejection={hookSpecificOutput:{hookEventName:"PreToolUse",permissionDecision:"deny",permissionDecisionReason:why}};break}
     }
   }
-  const ordinary = review || rejection || run(input);
+  const skills = input.hook_event_name==="PreToolUse" && !review && !rejection ? entryExamHold(input) : "";
+  const ordinary = review || rejection || (skills
+    ? {hookSpecificOutput:{hookEventName:"PreToolUse",permissionDecision:"deny",permissionDecisionReason:skills}}
+    : run(input));
+  if(input.hook_event_name==="SessionStart" && !input.agent_id && input.source!=="fork" &&
+      !process.exitCode && ordinary?.continue!==false && !запретПрибора(ordinary)){
+    const advice=entryAdvice(input);
+    if(advice){
+      const out=ordinary.hookSpecificOutput??={hookEventName:"SessionStart"};
+      out.additionalContext=[out.additionalContext,advice].filter(Boolean).join("\n\n");
+    }
+  }
   if(input.hook_event_name==="SessionStart" && !input.agent_id && !process.exitCode && ordinary && ordinary.continue!==false &&
       existsSync(join(input.cwd,".protokol/nastroyki.json"))) {
     try {

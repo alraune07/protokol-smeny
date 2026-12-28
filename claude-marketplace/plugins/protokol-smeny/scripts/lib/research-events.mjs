@@ -9,6 +9,7 @@ import {видДействия,началоХода,начатьХод,запи�
 import {судить} from './zamok.mjs';
 import {целиКода,судитьМир} from './mir.mjs';
 import {researchProfile} from './review-pair.mjs';
+import {docsLibrary} from './python-reference.mjs';
 const hash=s=>createHash('sha256').update(s).digest('hex');
 export function researchRoot(root,home=homedir()){
  const p=realpathSync.native(root);
@@ -25,6 +26,8 @@ export function eventForLine(input,register,home=homedir()){
  if(!/^[a-z0-9_-]{8,80}$/i.test(id??''))return write?'Не определён сеанс проверки опыта':null;
  if(event==='UserPromptSubmit'){начатьХод(state,id);return}
  if(event==='PostToolUse'&&!input.error&&!r?.isError&&!r?.error&&!r?.interrupted&&(r?.exit_code==null||r.exit_code===0)){
+   const docs=/^mcp__context7__/i.test(tool)?docsLibrary(tool,t,r):'';
+   if(docs)записатьДействие(state,id,'справочник',docs,{docs});
    recordTrial(input,state,id);
    const kind=видДействия(input,root,{});
    if(kind==='поиск'&&completedSearch(input,root))записатьДействие(state,id,'поиск','local', {verified:true,...(/^(?:exec-[a-f0-9-]{36}|(?:call_|toolu_|tool_)[a-z0-9_-]{6,160})$/i.test(input.tool_use_id??"")?{nativeCall:input.tool_use_id}:{}),queryHash:hash(String(t.command??''))});
@@ -42,5 +45,5 @@ export function eventForLine(input,register,home=homedir()){
  if(!write)return;
  if(!началоХода(state,id))return 'ДО ПРАВКИ: сначала начни поручение в этом сеансе и сверь источники.';
 
- return судитьМир(input,root,{context7:false},id,true,state);
+ return судитьМир(input,root,{context7:false,pythonContext7:true},id,true,state);
 }

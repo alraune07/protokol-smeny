@@ -22,6 +22,7 @@ import { поставитьМетку, меткаСтоит, чистыйНом�
 import { судить, звеньяКоманды, подкомандаGit, путиИнструмента } from "./lib/zamok.mjs";
 import { записатьСлово, журналВGit } from "./lib/zhurnal.mjs";
 import { видМира, правкаКода, судитьМир } from "./lib/mir.mjs";
+import { docsLibrary } from "./lib/python-reference.mjs";
 import { createHash } from "node:crypto";
 import { видДействия, записатьДействие, начатьХод, потребоватьДоклад, докладНужен, судитьКонецХода } from "./lib/uchet.mjs";
 import { замерХука, порогПроекта, окноПроекта, порогНедостижим, порогВзят, когдаСдана } from "./lib/porog.mjs";
@@ -269,9 +270,10 @@ if (событие === "SessionStart") {
           sourceHash=createHash("sha256").update(u.href).digest("hex");
       }catch{ /* Not a page reference. */ }
     }
+    const docs=мирный==="справочник"&&!вход.error?docsLibrary(вход.tool_name,вход.tool_input,response):"";
     записатьДействие(н.корень, сессия, мирный,
       мирный==="мир"?String(вход.tool_name):Object.values(вход.tool_input || {}).map(String).join(" "),
-      sourceHash?{sourceHash}:{});
+      sourceHash?{sourceHash}:docs?{docs}:{});
   } else {
     const настройки = н.ошибка ? undefined : н.настройки;
     const steps=действияКоманды(вход,н.корень,настройки);
