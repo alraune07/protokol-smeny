@@ -24,6 +24,40 @@ import { веткаПроекта, прочестьПакет, прочесть�
 import { запуститьМодули, причиныМодулей } from "./moduli.mjs";
 import { уровеньПакетаПроекта } from "./urovni.mjs";
 import {packageRisk} from "./review-budget.mjs";
+import {resolve,relative} from "node:path";
+import {execFileSync} from "node:child_process";
+
+// Count roles against the actual, single release command. Other directories,
+// versions, destinations and flags cannot borrow the current branch's risk.
+function точнаяВерсия(корень,ветка,вход) {
+  const cmd=вход?.tool_input?.command??вход?.tool_input?.cmd;
+  if(!cmd || /[;&|\r\n$<>]/.test(cmd) || /^mcp__/i.test(вход.tool_name??""))return null;
+  try {
+    const parts=звеньяКоманды(cmd);
+    if(parts.length!==1)return null;
+    const [{глагол:bin,аргументы:args}]=parts;
+    let dir=resolve(вход.cwd||корень,вход.tool_input.workdir||вход.tool_input.cwd||".");
+    if(bin==="git")while(["-C","--no-pager","--no-optional-locks"].includes(args[0])){
+      if(args.shift()==="-C")dir=resolve(dir,args.shift());
+    }
+    if(relative(корень,dir)!=="")return null;
+    const sha=/^[a-f0-9]{40}$/;
+    if(bin==="git" && args.length===3 && args[0]==="merge" && args[1]==="--ff-only" && sha.test(args[2]))return args[2];
+    let version;
+    if(bin==="git" && args[0]==="push" && args.includes("--no-follow-tags")){
+      const rest=args.slice(1).filter(x=>!["--set-upstream","-u","--porcelain","--verbose","--no-follow-tags"].includes(x));
+      if(rest.length!==2 || rest[0]!=="origin" || rest[1].slice(40)!==":refs/heads/"+ветка)return null;
+      version=rest[1].slice(0,40);
+    }else if(bin==="gh" && args.length===6 && args[0]==="pr" && args[1]==="merge" &&
+      /^\d+$/.test(args[2]) && args[3]==="--match-head-commit" && ["--merge","--squash","--rebase"].includes(args[5])){
+      version=args[4];
+    }else return null;
+    if(!sha.test(version))return null;
+    const head=execFileSync("git",["--no-replace-objects","-C",корень,"rev-parse","HEAD"],
+      {encoding:"utf8",windowsHide:true,timeout:2000,stdio:["ignore","pipe","ignore"]}).trim();
+    return version===head?version:null;
+  }catch{return null;}
+}
 
 /**
  * Режим замка. Выключен — только явное «выкл» (или «нет», пусто, ключа нет). ВСЁ ПРОЧЕЕ — «держать»: опечатка «Держать»,
@@ -124,9 +158,8 @@ export function судитьОтправку(корень, н, вход = null) 
 
   // The number of reviewers comes from the same package as the call budget.
   // Keep the stricter test requirements for a merge or indirect transfer.
-  const цель = /(?:--match-head-commit|--ff-only)\s+([a-f0-9]{40})(?:\s|$)/.exec(вход?.tool_input?.command || "")?.[1];
-  const точнаяОтправка = /^git push --no-follow-tags origin [a-f0-9]{40}:refs\/heads\/[^\s]+$/.test(вход?.tool_input?.command || "");
-  const нужно = ур?.уровень === "красный" && !цель && !точнаяОтправка ? 2 : packageRisk(корень,цель);
+  const цель = точнаяВерсия(корень,ветка,вход);
+  const нужно = ур?.уровень === "красный" && !цель ? 2 : packageRisk(корень,цель);
   if (пакет && пакет.открыт && нужно > 0) {
     if (пакет.итог) {
       if (пакет.итог.ревизоров < нужно) причины.push(`в итоге ревизии проверяющих ${пакет.итог.ревизоров}, нужно не меньше ${нужно} (${ур ? `пакет ${ур.уровень.toUpperCase()}: ${ур.почему}` : "настройка «ревизоров_на_пакет»"})`);

@@ -237,9 +237,21 @@ function finishMerge(input,line){
   transaction(db=>{
     const match=db.prepare("DELETE FROM completions WHERE line=? AND call=? AND session=? RETURNING package")
       .get(line,input.tool_use_id,input.session_id);
-    if(!match||!r||input.error||r.isError||r.error||r.interrupted||r.session_id!=null)return;
-    const codes=[r.exit_code,r.exitCode,r.code].filter(x=>x!=null);
-    if(!codes.length||codes.some(code=>code!==0))return;
+    if(!match||!r)return;
+    const pending=m=>m && (m.error||m.isError||m.is_error||m.interrupted||m.cancelled||m.canceled||
+      m.timed_out||m.timedOut||m.killed||m.aborted||m.signal||m.running||m.pending||m.background||
+      m.run_in_background||m.ok===false||m.success===false||m.completed===false);
+    if(pending(input)||pending(input.tool_input))return;
+    if(typeof r==="string"){
+      // Only a native envelope, never a line in stdout or a nested log.
+      if(!/^Exit code: 0\r?\nWall time: [^\r\n]+\r?\nOutput:\r?\n/.test(r))return;
+    }else{
+      const rows=[r,r.metadata].filter(Boolean);
+      if(rows.some(m=>pending(m)||m.session_id!=null||m.sessionId!=null||
+        [m.state,m.status].some(s=>s!=null&&!/^(?:ok|success|succeeded|completed|finished|done|exited|passed)$/i.test(String(s)))))return;
+      const codes=rows.flatMap(m=>Object.entries(m).filter(([k])=>/^(?:exit|code|exit_?code|return_?code|exit_?status)$/i.test(k)).map(([,v])=>v));
+      if(!codes.length||codes.some(code=>code!==0))return;
+    }
     db.prepare("UPDATE packages SET closed=1,approval=NULL WHERE id=? AND line=?").run(match.package,line);
   });
 }
