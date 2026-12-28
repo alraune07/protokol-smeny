@@ -66,7 +66,8 @@ export function reviewRoot(cwd) {
   const registry=join(homedir(),".config","protokol-smeny","perehod.json");
   if(existsSync(registry)){
     const paths=JSON.parse(readFileSync(registry,"utf8")).roots;
-    if(Array.isArray(paths)){
+    if(!Array.isArray(paths) || paths.some(p=>typeof p!=="string"||!p))throw Error("invalid project registry");
+    {
       const matches=paths.filter(p=>typeof p==="string" && existsSync(p))
         .map(p=>realpathSync.native(p)).filter(p=>here===p || here.startsWith(p+separator))
         .sort((a,b)=>b.length-a.length);
@@ -213,6 +214,7 @@ export function reviewEvent(input,line,root) {
     // Repeated calls take the original role ceiling. A different branch or
     // narrower later diff must not buy another round.
     const risk=pre && !nested(input) && !transaction(db=>current(db,line)) ? packageRisk(root) : null;
+    if(pre && risk!==null && snapshot(root)!==version)return deny("Во время оценки изменился коммит. Сверь версию пакета.");
     return transaction(db=>pre?charge(db,line,input,risk,version,name):ownerEvent(db,line,input,version))??null;
   }catch{return pre?deny(failed):null;}
 }

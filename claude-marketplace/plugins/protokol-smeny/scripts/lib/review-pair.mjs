@@ -144,8 +144,8 @@ export function release(input,verify=reports){
    const m=/^--(?:git-dir|work-tree)(?:=(.*))?$/.exec(v);
    return m?[resolve(work,m[1]||a[i+1]||'.')]:[];
  }));
- if(![...dirs,...hints,work,from].some(dir=>enrolled(dir)||reviewRoot(dir)))return;
  try{
+  if(![...dirs,...hints,work,from].some(dir=>enrolled(dir)||reviewRoot(dir)))return;
   ensure(!/push_files|merge_pull_request/i.test(tool)&&!hints.length&&parts.length===1&&!/[;&|\r\n$<>]/.test(command),'Одна явная команда git или gh с проверяемой версией.');
   const {глагол:bin,аргументы:a}=parts[0];
   if(bin==='git')while(['-C','--no-optional-locks','--no-pager'].includes(a[0]))a.splice(0,a[0]==='-C'?2:1);
