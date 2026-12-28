@@ -241,15 +241,20 @@ function finishMerge(input,line){
     const pending=m=>m && (m.error||m.isError||m.is_error||m.interrupted||m.cancelled||m.canceled||
       m.timed_out||m.timedOut||m.killed||m.aborted||m.signal||m.running||m.pending||m.background||
       m.run_in_background||m.ok===false||m.success===false||m.completed===false);
-    if(pending(input)||pending(input.tool_input))return;
+    const badStatus=m=>pending(m)||[m.state,m.status].some(s=>s!=null&&
+      !/^(?:ok|success|succeeded|completed|finished|done|exited|passed)$/i.test(String(s)));
+    const exitCodes=rows=>rows.flatMap(m=>Object.entries(m)
+      .filter(([k])=>/^(?:exit|code|exit_?code|return_?code|exit_?status)$/i.test(k)).map(([,v])=>v));
+    // A native success header is subordinate to cancellation of the tool event.
+    const outer=[input,input.metadata].filter(Boolean);
+    if(pending(input.tool_input)||outer.some(badStatus)||exitCodes(outer).some(code=>code!==0))return;
     if(typeof r==="string"){
       // Only a native envelope, never a line in stdout or a nested log.
       if(!/^Exit code: 0\r?\nWall time: [^\r\n]+\r?\nOutput:\r?\n/.test(r))return;
     }else{
       const rows=[r,r.metadata].filter(Boolean);
-      if(rows.some(m=>pending(m)||m.session_id!=null||m.sessionId!=null||
-        [m.state,m.status].some(s=>s!=null&&!/^(?:ok|success|succeeded|completed|finished|done|exited|passed)$/i.test(String(s)))))return;
-      const codes=rows.flatMap(m=>Object.entries(m).filter(([k])=>/^(?:exit|code|exit_?code|return_?code|exit_?status)$/i.test(k)).map(([,v])=>v));
+      if(rows.some(m=>badStatus(m)||m.session_id!=null||m.sessionId!=null))return;
+      const codes=exitCodes(rows);
       if(!codes.length||codes.some(code=>code!==0))return;
     }
     db.prepare("UPDATE packages SET closed=1,approval=NULL WHERE id=? AND line=?").run(match.package,line);
