@@ -645,6 +645,9 @@ async function routeTransfer(input, { prepare = value => value, evidence = пр�
         if(source.ordinaryExit && штатнаяПередача(cwd,source.client,source.sourceID)?.hash!==source.ordinaryHandoff)
           extra+="\nОбщая передача обновилась после создания окна. Прочти её текущую запись.";
         extra+="\n"+readHint(command,source.ordinaryExit);
+        if(source.permissionsFingerprint && native.permissionsFingerprint &&
+           source.permissionsFingerprint!==native.permissionsFingerprint)
+          extra+="\nПараметры доступа окон различаются. Действуют только права нового окна. Разовое разрешение не переносится.";
       }
       const admission = { ...source, ...accepted, enteredAt:proof.entry.at,pendingAdmission:false,reviewedThrough,firstToolPending:!!notice,requiresRead,receiverThrough:native.lastUserAt,
         successorPermissionsFingerprint:native.permissionsFingerprint };
