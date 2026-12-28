@@ -52,7 +52,7 @@ export function хранилищеПереходов(root) {
       finally { closeSync(fd); }
       return true;
     },
-    async write(key, value, { expectedKey, expectedPhase, expectedCallID, expectedExitAt, expectedPending, ackFirstTool=false, recordRead=false, confirmRead=false, returnUnclaimed=false, acceptContext=false } = {}) {
+    async write(key, value, { expectedKey, expectedPhase, expectedCallID, expectedExitAt, expectedPending, ackFirstTool=false, firstWork=false, firstResult=false, recordRead=false, confirmRead=false, confirmOpenCodeRead=false, returnUnclaimed=false, acceptContext=false } = {}) {
       const lock = file(key) + ".lock"; let fd;
       // Критическая секция целиком синхронна. Между процессами — wx, после аварии
       // занятый lock не даёт разрешения перезаписать состояние или создать окно заново.
@@ -91,29 +91,84 @@ export function хранилищеПереходов(root) {
           записатьСостояние(path,JSON.stringify(returned)+"\n");
           return returned;
         }
-        if(confirmRead){
-          if(previous?.phase!=="entered"||!previous.firstToolPending||!previous.requiresRead||
+        if(confirmRead||recordRead){
+          if(previous?.phase!=="entered"||(!previous.firstToolPending&&previous.ordinaryExit!==true)||
+             previous.firstResultAt||!previous.requiresRead||
              previous.client!=="codex"||previous.key!==key||previous.successorID!==value.successorID||
-             previous.exitAt!==expectedExitAt||!value.readCall||previous.readCall!==value.readCall)return previous;
-          const complete={...previous,readComplete:previous.readCall};
-          записатьСостояние(path,JSON.stringify(complete)+"\n");
-          return complete;
-        }
-        if(recordRead){
-          if(previous?.phase!=="entered"||!previous.firstToolPending||!previous.requiresRead||
-             previous.client!=="codex"||previous.key!==key||previous.successorID!==value.successorID||
-             previous.exitAt!==expectedExitAt||previous.readCall===value.readCall)return previous;
-          const reading={...previous,readCall:value.readCall,readComplete:null};
+             previous.exitAt!==expectedExitAt||!value.readCall)return previous;
+          if(confirmRead && (previous.readCall!==value.readCall ||
+             previous.ordinaryExit===true && previous.readHandoff!==value.readHandoff))return previous;
+          if(recordRead && previous.readCall===value.readCall)return previous;
+          if(recordRead && previous.ordinaryExit===true && !/^[a-f0-9]{64}$/.test(value.readHandoff??""))return previous;
+          const reading={...previous,readCall:value.readCall,readComplete:confirmRead?value.readCall:null,
+            ...(recordRead && previous.ordinaryExit===true ? {readHandoff:value.readHandoff} : {})};
+          if(recordRead && previous.ordinaryExit===true)delete reading.firstWorkCalls;
           записатьСостояние(path,JSON.stringify(reading)+"\n");
           return reading;
         }
-        if(ackFirstTool && previous?.requiresRead && (!previous.readCall||previous.readCall!==value.readCall||previous.readComplete!==previous.readCall))return previous;
+        if(confirmOpenCodeRead){
+          if(previous?.phase!=="entered"||previous.ordinaryExit!==true||previous.client!=="opencode"||
+             previous.firstToolPending!==false||previous.firstResultAt||previous.key!==key||
+             previous.successorID!==value.successorID||previous.exitAt!==expectedExitAt||
+             !Number.isSafeInteger(value.ordinaryReadAt)||value.ordinaryReadAt<previous.enteredAt||
+             value.ordinaryReadAt>Date.now()||!/^[a-f0-9]{64}$/.test(value.readHandoff??""))return previous;
+          const read={...previous,ordinaryReadAt:value.ordinaryReadAt,readHandoff:value.readHandoff};
+          записатьСостояние(path,JSON.stringify(read)+"\n");
+          return read;
+        }
+        // Ordinary ownership and proof of reading each have their own event.
+        if(ackFirstTool && previous?.ordinaryExit!==true && previous?.requiresRead &&
+           (!previous.readCall||previous.readCall!==value.readCall||previous.readComplete!==previous.readCall))return previous;
         if (ackFirstTool && previous?.phase==="entered" && previous.firstToolPending===true &&
             ["codex","opencode"].includes(previous.client) && previous.client===value.client && previous.mode==="context" && previous.key===key &&
             previous.successorID===value.successorID && previous.exitAt===expectedExitAt) {
-          const confirmed={...previous,firstToolPending:false};
+          if(previous.ordinaryExit===true && previous.client==="opencode" && value.ordinaryReadAt!==undefined &&
+             (!Number.isSafeInteger(value.ordinaryReadAt) || value.ordinaryReadAt<previous.enteredAt ||
+              !/^[a-f0-9]{64}$/.test(value.readHandoff??"") ||
+              value.ordinaryReadAt>Date.now()))return previous;
+          const confirmed={...previous,firstToolPending:false,
+            ...(previous.ordinaryExit===true && previous.client==="opencode" && value.ordinaryReadAt!==undefined ?
+              {ordinaryReadAt:value.ordinaryReadAt,readHandoff:value.readHandoff} : {}),
+            ...(previous.ordinaryExit===true ? {firstToolClaimedAt:Date.now()} : {})};
           записатьСостояние(path,JSON.stringify(confirmed)+"\n");
           return confirmed;
+        }
+        if(firstWork || firstResult){
+          if(previous?.phase!=="entered" || previous.ordinaryExit!==true ||
+             previous.firstResultAt || previous.key!==key || previous.client!==value.client ||
+             previous.successorID!==value.successorID || previous.exitAt!==expectedExitAt)return previous;
+          if(previous.client==="opencode"){
+            if(!firstResult || previous.firstToolPending!==false || !Number.isSafeInteger(previous.ordinaryReadAt) ||
+               !Number.isSafeInteger(previous.firstToolClaimedAt) || !Number.isSafeInteger(value.firstResultAt) ||
+               value.firstResultAt<Math.max(previous.firstToolClaimedAt,previous.ordinaryReadAt) ||
+               value.firstResultAt>Date.now())return previous;
+            const completed={...previous,firstResultAt:value.firstResultAt};
+            записатьСостояние(path,JSON.stringify(completed)+"\n");
+            return completed;
+          }
+          if(previous.firstToolPending!==false || !Number.isSafeInteger(previous.firstToolClaimedAt) ||
+             !previous.readCall || previous.readComplete!==previous.readCall ||
+             previous.readHandoff!==value.readHandoff || previous.readCall!==value.readCall)return previous;
+          if(firstWork){
+            if(previous.client!=="codex" || typeof value.firstWorkCall!=="string" ||
+               !value.firstWorkCall || value.firstWorkCall.length>200)return previous;
+            const pending=previous.firstWorkCalls??[];
+            const firstWorkCalls=value.discardWorkCall ? pending.filter(id=>id!==value.firstWorkCall) :
+              pending.includes(value.firstWorkCall) ? pending : [...pending,value.firstWorkCall];
+            const started={...previous,firstWorkCalls};
+            const data=JSON.stringify(started)+"\n";
+            if(Buffer.byteLength(data)>16384)return previous;
+            записатьСостояние(path,data);
+            return started;
+          }
+          if((previous.client==="codex" && !previous.firstWorkCalls?.includes(value.firstResultID)) ||
+             !Number.isSafeInteger(value.firstResultAt) ||
+             value.firstResultAt<previous.firstToolClaimedAt || value.firstResultAt>Date.now())return previous;
+          const completed={...previous,firstResultAt:value.firstResultAt,
+            ...(value.firstResultID ? {firstResultID:value.firstResultID} : {})};
+          delete completed.firstWorkCalls;
+          записатьСостояние(path,JSON.stringify(completed)+"\n");
+          return completed;
         }
         if (previous?.phase === "entered" || previous?.phase === "returned" ||
             (expectedPending!==undefined && previous?.pendingAdmission!==expectedPending)) return previous;

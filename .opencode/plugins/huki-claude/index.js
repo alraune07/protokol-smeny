@@ -1853,7 +1853,7 @@ export default {
     const выполнить = async (событие, значение, вход, допСреда) => {
       if(событие==="PostToolUse"||событие==="UserPromptSubmit")переходСмены?.research?.(вход);
       if(событие==="PreToolUse"){
-        const why=переходСмены?.protect(вход) || (await переходСмены?.retired?.(вход.session_id) ? "Контекст передан другому окну. Предметная работа здесь остановлена." : null);
+        const why=переходСмены?.protect(вход) || (await переходСмены?.retired?.(вход.session_id,false,вход) ? "Сверь штатную передачу и действующее окно." : null);
         if(why)return [{код:0,stdout:JSON.stringify({hookSpecificOutput:{hookEventName:"PreToolUse",permissionDecision:"deny",permissionDecisionReason:why}}),stderr:"",мс:0,хук:{команда:"protocol-transition-state"}}];
       }
       const хуки = хукиСобытия(папка, событие, значение);

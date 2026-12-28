@@ -247,7 +247,14 @@ export function штатнаяКомандаВыходаCodex(command, cwd, id, 
     const args = tokens.map(t => /^["']/.test(t) ? t.slice(1, -1) : t);
     if (args[0] === "&") args.shift();
     if (args.some(t => /[\r\n;&|<>`]/.test(t))) return false;
-    const binary = basename(String(args.shift()).replaceAll("\\", "/")).toLowerCase();
+    const executable = String(args.shift()).replaceAll("\\", "/");
+    const binary = basename(executable).toLowerCase();
+    if (binary === "protokol-vyhod") {
+      const wrapper = fileURLToPath(new URL("../../bin/protokol-vyhod", import.meta.url));
+      const isStock = executable === "protokol-vyhod" ||
+        realpathSync.native(resolve(cwd, executable)) === realpathSync.native(wrapper);
+      return isStock && JSON.stringify(args) === JSON.stringify(["--сессия", id, "--сдаю"]);
+    }
     if (projectTrusted && /^npm(?:\.cmd|\.exe)?$/.test(binary)) {
       const [action, script, ...rest] = args;
       if (action !== "run" || !["vyhod", "vyhod-son"].includes(script)) return false;
@@ -357,7 +364,7 @@ export function прочестьОкноПереходаCodex(input, { home = pr
     const m = meta.payload;
     if ((m.source && typeof m.source !== "string") || m.parent_thread_id || m.forked_from_id || m.attached_to_thread_id) return null;
     let epochAt = Math.max(stamp(m.timestamp ?? meta.timestamp), stamp(input.границаCodex)), thresholdAt = 0, lastUserAt = 0, lastWriteAt = 0, control = null;
-    let used = null, window = null, background = null, cancelled = false, limited = false, delivery = null, lastCommand = null;
+    let used = null, window = null, background = null, cancelled = false, limited = false, delivery = null, lastCommand = null, toolCommand = null, toolChange = null;
     let runtimeRoots = m.runtime_workspace_roots, providerID = m.model_provider;
     let commandState = null, lastWritePath = null, lowAt = 0, ownerAt = 0, cancelledAt=0, undatedStop=false;
     let pendingUser = null, beforeThreshold = null;
@@ -463,13 +470,26 @@ export function прочестьОкноПереходаCodex(input, { home = pr
       if (row.type === "event_msg" && p.type === "error" && /limit|quota|budget.*exhaust|credit.*exhaust/i.test(JSON.stringify(p.codex_error_info ?? p.code ?? p.error?.code ?? p.message ?? ""))) limited = true;
       if (row.type === "event_msg" && p.type === "item_completed" && p.item?.type === "FileChange" && at >= lastWriteAt) {
         const files = Array.isArray(p.item.changes) ? p.item.changes :
-          Object.entries(p.item.changes??{}).map(([path,value])=>({path:value?.move_path ? null : path}));
+          Object.entries(p.item.changes??{}).map(([path,value])=>({path:value?.move_path ? null : path,kind:value?.type??value?.kind}));
         lastWritePath = p.item.status === "completed" && Array.isArray(files) && files.length === 1 &&
           typeof files[0]?.path === "string" ? files[0].path : null;
         lastWriteAt = at;
+        if(p.item.id===input.tool_use_id)toolChange={id:p.item.id,at,changed:true,
+          files:files.map(file=>file?.path).filter(path=>typeof path==="string"),
+          deletedFiles:files.filter(file=>/^delete$/i.test(file?.kind?.type??file?.kind??file?.type??""))
+            .map(file=>file?.path).filter(path=>typeof path==="string"),
+          success:p.item.status==="completed"&&files.length>0};
       }
-      if (row.type === "event_msg" && p.type === "item_completed" && p.item?.type === "CommandExecution")
-        lastCommand = { at, id:p.item.id, command: p.item.command, success: p.item.status === "completed" && p.item.exit_code === 0 };
+      if (row.type === "event_msg" && p.type === "item_completed" && p.item?.type === "CommandExecution") {
+        let вызовВ;
+        try {
+          const recorded=p.item.cwd;
+          if(typeof recorded==="string")вызовВ=realpathSync.native(recorded.startsWith("file:")?fileURLToPath(recorded):recorded);
+        }catch{ /* Unknown cwd cannot attest an explicit runner result. */ }
+        lastCommand = { at, id:p.item.id, command: p.item.command, cwd:вызовВ,
+          output:p.item.aggregated_output, success: p.item.status === "completed" && p.item.exit_code === 0 };
+        if(lastCommand.id===input.tool_use_id)toolCommand=lastCommand;
+      }
       if (row.type === "event_msg" && p.type === "token_count") {
         if (p.rate_limits && [p.rate_limits.primary, p.rate_limits.secondary].some(x => typeof x?.used_percent === "number"))
           limited = [p.rate_limits.primary, p.rate_limits.secondary].some(x => x?.used_percent >= 100);
@@ -495,7 +515,7 @@ export function прочестьОкноПереходаCodex(input, { home = pr
       model: { id: control.model, providerID }, effort: control.effort, agent: m.agent_role ?? "codex", permissionsFingerprint,
       createdAt: stamp(m.timestamp ?? meta.timestamp), parentID: null,
       sealedUserAt, amendments: since && !incomplete && unmatched===0 ? amendments : null,
-      control, background, cancelled, cancelledAt, undatedStop, limited, delivery, lastCommand, lastWritePath, lowAt, ownerAt, beforeThreshold: thresholdAt ? beforeThreshold : null, runtimeWorkspaceRoots: structuredClone(runtimeRoots), transcript: path,
+      control, background, cancelled, cancelledAt, undatedStop, limited, delivery, lastCommand, toolCommand, toolChange, lastWritePath, lowAt, ownerAt, beforeThreshold: thresholdAt ? beforeThreshold : null, runtimeWorkspaceRoots: structuredClone(runtimeRoots), transcript: path,
     };
   } catch { return null; } finally { rows?.return(); }
 }

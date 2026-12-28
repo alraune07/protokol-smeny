@@ -22,9 +22,16 @@ function полныйПринятыйВход(file, exam, id, cwd, acceptedAt) {
     if (!suffix || createHash("sha256").update(text.slice(0, suffix.index)).digest("hex").slice(0, 5).toUpperCase() !== suffix[1]) return false;
     const section = text.split("\n  ЭКЗАМЕН\n");
     if (section.length !== 2) return false;
-    const questions = [...section[1].matchAll(/^  · ([^:\r\n]+):[^\r\n]*$/gm)].map(m => m[1]);
+    const printedQuestions = [...section[1].matchAll(/^  · ([^:\r\n]+):[^\r\n]*$/gm)].map(m => m[1]);
+    const excluded = exam?.вход?.письма_пропущены;
+    if (excluded !== undefined && (!["недоступно", "нет писем"].includes(excluded) ||
+        printedQuestions.filter(question => question === "письма").length !== 1)) return false;
+    const added = exam?.вход?.письма_добавлены;
+    if (added !== undefined && (added !== true || excluded !== undefined || printedQuestions.includes("письма"))) return false;
+    const questions = added ? ["письма", ...printedQuestions] :
+      excluded ? printedQuestions.filter(question => question !== "письма") : printedQuestions;
     const epochs = text.split("\n").filter(line => line.startsWith("ЭПОХА ВХОДА:"));
-    const allowed = ["стрелка", "передача", "решение", "корень", "заглавие", "ключ"];
+    const allowed = ["стрелка", "передача", "решение", "корень", "заглавие", "письма", "ключ"];
     if (!Number.isSafeInteger(exam?.вопросов) || exam.вопросов !== questions.length ||
         new Set(questions).size !== questions.length || questions.some(q => !allowed.includes(q)) ||
         !["стрелка", "передача", "решение", "ключ"].every(q => questions.includes(q))) return false;

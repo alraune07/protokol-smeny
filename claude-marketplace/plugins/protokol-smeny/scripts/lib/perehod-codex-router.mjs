@@ -1,13 +1,14 @@
 /** Единственная личная Codex-обвязка сопровождает настоящие nested Desktop tools. */
 import { судить as checkEntry } from "./zamok.mjs";
+import { безопаснаяПроверкаОкна, содержательнаяКомандаРаботы, файлРаботы, удалённыйРабочийФайл } from "./perehod-smeny.mjs";
 import { createHash } from "node:crypto";
-import { передачаКонтекста, инструкцияКонтекста, сообщениеКонтекста, прочестьКонтекст } from "./perehod-konteksta.mjs";
+import { передачаКонтекста, передачаШтатнойСдачи, инструкцияКонтекста, сообщениеКонтекста, прочестьКонтекст, штатнаяПередача } from "./perehod-konteksta.mjs";
 import { statSync, existsSync, readdirSync, realpathSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { обычныйJSON } from "./perehod-portable.mjs";
 import { политикаПерехода } from "./perehod-policy.mjs";
 import { хранилищеПереходов } from "./perehod-store.mjs";
-import { оценитьПереход, принятьВход } from "./perehod-smeny.mjs";
+import { инструкцияШтатнойСдачи, оценитьПереход, принятьВход } from "./perehod-smeny.mjs";
 import { запроситьDesktop, связатьПроектDesktop, разрешитьСозданиеDesktop, завершитьСозданиеDesktop, аргументыНовогоCodex, поручениеНовогоCodex } from "./perehod-codex-desktop.mjs";
 import { прочестьОкноПереходаCodex, свидетельстваПолногоCodex, свидетельстваПроектногоCodex, свежестьПослеВыходаCodex, порогПереходаCodex, неподтверждённаяПодготовкаCodex } from "./perehod-codex-native.mjs";
 
@@ -72,6 +73,13 @@ function idlePeer(input,ticket,cwd) {
 function readCommand(cwd,ticket){
   const file=прочестьКонтекст(cwd,ticket);
   if(!file || /[\r\n]/.test(file))return null;
+  if(ticket.ordinaryExit){
+    const current=штатнаяПередача(cwd,ticket.client,ticket.sourceID);
+    if(!current)return null;
+    return process.platform==="win32" ?
+      "Get-Content -LiteralPath '"+file.replaceAll("'","''")+"' -Encoding utf8 -TotalCount "+current.lines :
+      "head -n "+current.lines+" -- '"+file.replaceAll("'","'\\''")+"'";
+  }
   return process.platform==="win32"
     ? "Get-Content -LiteralPath '"+file.replaceAll("'","''")+"' -Raw -Encoding utf8"
     : "cat -- '"+file.replaceAll("'","'\\''")+"'";
@@ -87,10 +95,15 @@ function completeRead(input,cwd,ticket){
   const normalize=s=>s.replace(/^\uFEFF/,"").replace(/\r\n/g,"\n");
   const point=прочестьКонтекст(cwd,ticket);
   if(!point)return false;
+  if(ticket.ordinaryExit){
+    return !!ticket.readHandoff &&
+      normalize(text).trimEnd()===штатнаяПередача(cwd,ticket.client,ticket.sourceID,ticket.readHandoff)?.text;
+  }
   const expected=normalize(readFileSync(point,"utf8")),actual=normalize(text);
   return !!expected.trim() && (actual===expected || actual===expected+"\n") && !!прочестьКонтекст(cwd,ticket);
 }
-function readHint(command){
+function readHint(command,ordinary=false){
+  if(ordinary)return "Прочти актуальную часть штатной передачи. Если инструмент обрезал вывод, дочитай нужные строки. Для машинного подтверждения прочитанного используй отдельный вызов:\n"+command;
   return "До первой рабочей команды прочти точку целиком отдельным вызовом оболочки. Задай достаточный лимит вывода. Только эта команда без добавлений:\n"+command;
 }
 function reviewed(response,id,changes) {
@@ -278,7 +291,7 @@ async function routeTransfer(input, { prepare = value => value, evidence = пр�
   const parent=returnedParent ?? records.find(r=>r.phase==="entered" && r.successorID===input.session_id && r.cwd===cwd);
   const handed=records.some(r=>r.phase==="entered" && r.sourceID===input.session_id && r.successorID && r.cwd===cwd);
   if (returnedParent && event==="PreToolUse" && isCreate && (!stockRequest || (record && (!record.rearmed ||
-      record.mode!=="context" || record.phase!=="requested" || record.key===returnedParent.key))))
+      record.phase!=="requested" || record.key===returnedParent.key))))
     return deny("Повторное открытие по возвращённой передаче запрещено.");
   if (event==="PreToolUse" && (stockRequest || (isCreate && record)) && (handed || (parent && record && !record.rearmed)))
     return deny("Повторное открытие по старой передаче запрещено.");
@@ -395,6 +408,52 @@ async function routeTransfer(input, { prepare = value => value, evidence = пр�
       deny("Возвращённую передачу нельзя повторять без нового поручения и порога.") : null;
   }
   const store = storeFor(cwd);
+  async function отметитьВызов(record){
+    const editing=/^(?:apply_patch|Edit|Write|MultiEdit|NotebookEdit)$/.test(input.tool_name);
+    if(record?.ordinaryExit!==true || record.firstToolPending!==false || record.firstResultAt ||
+       (!editing && (!["Bash","PowerShell","exec_command"].includes(input.tool_name) ||
+       !содержательнаяКомандаРаботы(input.tool_input?.command??input.tool_input?.cmd,cwd,прочестьКонтекст(cwd,record)))))return;
+    await store.write(record.key,{...record,firstWorkCall:input.tool_use_id},
+      {firstWork:true,expectedExitAt:record.exitAt});
+  }
+  if(!input.agent_id && !modeDenied && !native.cancelled && !native.limited){
+    const result=native.toolChange??native.toolCommand??native.lastCommand;
+    const accepted=records.find(r=>r.phase==="entered" && r.ordinaryExit===true && r.cwd===cwd &&
+      r.successorID===native.id && r.firstToolPending===false && !r.firstResultAt &&
+      r.successorPermissionsFingerprint===native.permissionsFingerprint && native.lastUserAt>=r.receiverThrough &&
+      native.epochAt<=r.enteredAt && native.delivery?.sourceID===r.sourceID &&
+      native.delivery.text===поручениеНовогоCodex(r));
+    const current=accepted && штатнаяПередача(cwd,accepted.client,accepted.sourceID);
+    if(current && event==="PreToolUse" && input.tool_use_id && input.tool_use_id.length<=200 &&
+       ["Bash","PowerShell","exec_command"].includes(input.tool_name) &&
+       (input.tool_input?.command??input.tool_input?.cmd)===readCommand(cwd,accepted)){
+      await store.write(accepted.key,{...accepted,readCall:input.tool_use_id,readHandoff:current.hash},
+        {recordRead:true,expectedExitAt:accepted.exitAt});
+      return null;
+    }
+    if(current && event==="PostToolUse" && completeRead(input,cwd,accepted)){
+      const read=await store.write(accepted.key,accepted,{confirmRead:true,expectedExitAt:accepted.exitAt});
+      if(read?.readComplete===accepted.readCall)
+        return context(event,"Чтение актуальной штатной передачи подтверждено.");
+    }
+    const readCurrent=current && accepted.readCall && accepted.readComplete===accepted.readCall &&
+      accepted.readHandoff===current.hash;
+    if(readCurrent && event==="PreToolUse")await отметитьВызов(accepted);
+    if(readCurrent && event==="PostToolUse" && result?.id && result.id===input.tool_use_id &&
+        accepted.firstWorkCalls?.includes(result.id)){
+      const handoff=прочестьКонтекст(cwd,accepted);
+      if(result.success && (result.changed===true ?
+          (result.files?.some(file=>файлРаботы(cwd,file,handoff)) ||
+           result.deletedFiles?.some(file=>удалённыйРабочийФайл(cwd,file,handoff))) :
+          содержательнаяКомандаРаботы(result.command,cwd,handoff,result))){
+        await store.write(accepted.key,{...accepted,firstResultAt:result.at,firstResultID:result.id},
+          {firstResult:true,expectedExitAt:accepted.exitAt});
+      }else{
+        await store.write(accepted.key,{...accepted,firstWorkCall:result.id,discardWorkCall:true},
+          {firstWork:true,expectedExitAt:accepted.exitAt});
+      }
+    }
+  }
   if(ticket && !input.agent_id && (native.limited || native.cancelled || native.control?.permission_mode==="plan" ||
       native.control?.collaboration_mode?.mode==="plan" || native.id!==ticket.successorID ||
       native.delivery?.sourceID!==ticket.sourceID || native.delivery?.text!==поручениеНовогоCodex(ticket))) {
@@ -422,7 +481,7 @@ async function routeTransfer(input, { prepare = value => value, evidence = пр�
     }
     // Only the next PreToolUse can claim the work. A result may arrive
     // here after admission for a request made before the exam.
-    if(event==="Stop" && ticket.requiresRead) {
+    if(event==="Stop") {
       await giveBack(ticket);
       return null;
     }
@@ -434,10 +493,19 @@ async function routeTransfer(input, { prepare = value => value, evidence = пр�
       a.lastUserAt===ticket.reviewedThrough && a.control?.collaboration_mode?.mode!=="plan" &&
       a.control?.permission_mode!=="plan" && matchesTicket(a,ticket) && !a.parentID &&
       a.model?.id===ticket.model.id && a.model.providerID===ticket.model.providerID && a.effort===ticket.effort &&
-      a.agent===ticket.agent && a.lastWriteAt<=ticket.exitAt && !(a.lastCommand?.at>ticket.exitAt) &&
+      a.agent===ticket.agent && a.lastWriteAt<=ticket.exitAt &&
+      (ticket.ordinaryExit ? свежестьПослеВыходаCodex(a,ticket.exitAt,{projectTrusted}).lastWriteAt<=ticket.exitAt :
+        !(a.lastCommand?.at>ticket.exitAt)) &&
       Array.isArray(a.background) && !a.background.length && native.permissionsFingerprint===ticket.successorPermissionsFingerprint;
     let validPoint=false;
-    if(unchanged)try{validPoint=!!сообщениеКонтекста(cwd,ticket)}catch{}
+    if(unchanged)try{
+      if(ticket.ordinaryExit){
+        const sourceProof=await proofs(cwd,ticket.sourceID) ??
+          await свидетельстваПроектногоCodex(cwd,ticket.sourceID,a,
+            {trusted:projectTrusted,successorID:native.id,expectedTransfer:ticket.knowledgeTransfer??null});
+        validPoint=!!передачаКонтекста(a,sourceProof,{plan:ticket});
+      }else validPoint=!!прочестьКонтекст(cwd,ticket);
+    }catch{}
     if(!validPoint){
       await giveBack(ticket);
       return deny("Источник изменился до первой команды. Остановись, не продолжай старое поручение.");
@@ -450,15 +518,23 @@ async function routeTransfer(input, { prepare = value => value, evidence = пр�
       if(exact){
         if(!input.tool_use_id||typeof input.tool_use_id!=="string"||input.tool_use_id.length>200)
           return deny("Нет идентификатора команды чтения.");
-        const locked=await store.write(ticket.key,{...ticket,readCall:input.tool_use_id},
+        const current=ticket.ordinaryExit && штатнаяПередача(cwd,ticket.client,ticket.sourceID);
+        const locked=await store.write(ticket.key,{...ticket,readCall:input.tool_use_id,
+          ...(current ? {readHandoff:current.hash} : {})},
           {recordRead:true,expectedExitAt:ticket.exitAt});
         return locked?.phase==="entered" && locked.firstToolPending===true && locked.readCall===input.tool_use_id
           ? null:deny("Состояние передачи изменилось. Не продолжай.");
       }
-      if(!ticket.readCall || ticket.readComplete!==ticket.readCall || native.lastCommand?.id!==ticket.readCall || !native.lastCommand.success ||
-         native.lastCommand.at<ticket.enteredAt)return deny(readHint(command));
+      const shell=input.tool_input?.command??input.tool_input?.cmd;
+      if(ticket.ordinaryExit && typeof shell==="string" && shell.trim() &&
+         ["Bash","PowerShell","exec_command"].includes(input.tool_name) && безопаснаяПроверкаОкна(shell) &&
+         !содержательнаяКомандаРаботы(shell,cwd,прочестьКонтекст(cwd,ticket)))return null;
+      if(!ticket.ordinaryExit && (!ticket.readCall || ticket.readComplete!==ticket.readCall ||
+         native.lastCommand?.id!==ticket.readCall || !native.lastCommand.success ||
+         native.lastCommand.at<ticket.enteredAt))return deny(readHint(command));
     }
     const ack=await store.write(ticket.key,ticket,{ackFirstTool:true,expectedExitAt:ticket.exitAt});
+    await отметитьВызов(ack);
     return ack?.phase==="entered" && ack.firstToolPending===false?null:deny("Не подтверждён первый шаг получателя.");
   }
   const incoming = records.filter(r => r!==returnedParent && (r.phase!=="returned" || r.successorID===native.id) && r.action==="create" && r.phase !== "entered" && r.cwd === cwd && native.delivery?.sourceID === r.sourceID && native.delivery.text === поручениеНовогоCodex(r));
@@ -544,7 +620,8 @@ async function routeTransfer(input, { prepare = value => value, evidence = пр�
   }
 
   if (modeDenied) return event === "PreToolUse" && isCreate && record ? deny("Переход отменён или не разрешён в этом режиме.") : null;
-  let proof = await proofs(cwd, input.session_id) ??
+  const portable = await proofs(cwd, input.session_id);
+  let proof = portable ??
     await свидетельстваПроектногоCodex(cwd, input.session_id, native, { trusted: projectTrusted });
   if((returnedSource || returnedParent) && !(proof?.entry?.full===true && proof.entry.accepted===true &&
       proof.entry.id===native.id && proof.entry.cwd===cwd && proof.entry.at>=native.epochAt &&
@@ -561,12 +638,15 @@ async function routeTransfer(input, { prepare = value => value, evidence = пр�
       let notice=null;
       try{if(source.mode==="context")notice=сообщениеКонтекста(cwd,source)}
       catch{return rejectBeforeEntry("Точка изменилась во время входа.")}
-      if(notice){
+      const requiresRead=!!notice;
+      if(requiresRead){
         const command=readCommand(cwd,source);
         if(!command)return rejectBeforeEntry("Путь к точке недоступен.");
-        extra+="\n"+readHint(command);
+        if(source.ordinaryExit && штатнаяПередача(cwd,source.client,source.sourceID)?.hash!==source.ordinaryHandoff)
+          extra+="\nОбщая передача обновилась после создания окна. Прочти её текущую запись.";
+        extra+="\n"+readHint(command,source.ordinaryExit);
       }
-      const admission = { ...source, ...accepted, enteredAt:proof.entry.at,pendingAdmission:false,reviewedThrough,firstToolPending:!!notice,requiresRead:!!notice,receiverThrough:native.lastUserAt,
+      const admission = { ...source, ...accepted, enteredAt:proof.entry.at,pendingAdmission:false,reviewedThrough,firstToolPending:!!notice,requiresRead,receiverThrough:native.lastUserAt,
         successorPermissionsFingerprint:native.permissionsFingerprint };
       // write returns our object only for a successful compare-and-set.
       const saved = await store.write(source.key,admission,
@@ -632,7 +712,7 @@ async function routeTransfer(input, { prepare = value => value, evidence = пр�
   if (canTransfer && (!record || record.phase==="requested") &&
       (!Array.isArray(native.background) || native.background.length) &&
       (event==="PostToolUse" || (event==="Stop" && !input.stop_hook_active)) &&
-      инструкцияКонтекста(native,proof?.entry)) {
+      инструкцияШтатнойСдачи(native,proof?.entry,!!portable)) {
     const ids=Array.isArray(native.background)?
       native.background.slice(0,12).map(id=>/^\d{1,20}$/.test(String(id))?String(id):"?").join(", "):"неизвестно";
     const hint="Порог памяти. Сначала заверши ожидание своих команд. Фон Codex — "+ids+
@@ -644,17 +724,31 @@ async function routeTransfer(input, { prepare = value => value, evidence = пр�
     if(await store.reserve(once,{phase:"drain-request",sourceID:native.id}))return {decision:"block",reason:hint};
     return null;
   }
-  if (canTransfer && (!proof?.receipt || proof.receipt.at < native.thresholdAt || record?.mode === "context")) {
-    const receipt = передачаКонтекста(native, proof, { seal: !record && ["PostToolUse","Stop"].includes(event), plan:record });
+  if (canTransfer && !record &&
+      (!proof?.receipt || proof.receipt.at < Math.max(native.thresholdAt, native.lastUserAt, native.lastWriteAt, proof.lastWriteAt ?? 0)) &&
+      Array.isArray(native.background) && !native.background.length) {
+    const hint = инструкцияШтатнойСдачи(native, proof?.entry, !!portable);
+    if (hint && event === "PostToolUse") return context(event,hint);
+    if (hint && event === "Stop" && !input.stop_hook_active) {
+      const once=createHash("sha256").update("point:"+native.id+":"+native.epoch+":"+native.thresholdAt).digest("hex");
+      if(await store.reserve(once,{phase:"checkpoint-request",sourceID:native.id}))
+        return {decision:"block",reason:hint};
+    }
+  }
+  // Finish existing transfers without asking for a second handoff.
+  if (canTransfer && record?.mode === "context") {
+    const receipt = передачаКонтекста(native, proof, { plan:record });
     if (receipt) proof = { ...proof, receipt };
-    else if (record?.phase==="requested" && record.mode==="context" && native.lastUserAt>record.exitAt &&
+    else if (record?.phase==="requested" && record.mode==="context" &&
+        (native.lastUserAt>record.exitAt || (record.ordinaryExit && proof?.receipt?.at>record.exitAt)) &&
         !unknownAttempt && !records.some(r=>r.sourceID===native.id && r.phase==="source-reserved" && r.key!==returnedSource?.key) &&
         (event==="PostToolUse" || event==="Stop") && Array.isArray(native.background) && !native.background.length) {
       // A late owner message came between sealing and create. Re-read the point.
       // Never refresh a reservation, an unknown attempt or a changed profile.
-      const fresh=передачаКонтекста(native,proof,{seal:true});
-      if(!fresh || fresh.transfer===record.knowledgeTransfer){
-        const hint=инструкцияКонтекста(native,proof?.entry);
+      const fresh=record.ordinaryExit ? передачаШтатнойСдачи(native,proof) : передачаКонтекста(native,proof,{seal:true});
+      if(!fresh || (record.ordinaryExit ? fresh.at<=record.exitAt : fresh.transfer===record.knowledgeTransfer)){
+        const hint=record.ordinaryExit ? инструкцияШтатнойСдачи(native,proof?.entry,!!portable) :
+          инструкцияКонтекста(native,proof?.entry);
         if(hint && event==="PostToolUse")return context(event,hint);
         if(hint && !input.stop_hook_active){
           const once=createHash("sha256").update("repoint:"+record.key+":"+native.lastUserAt).digest("hex");
@@ -671,19 +765,16 @@ async function routeTransfer(input, { prepare = value => value, evidence = пр�
       const updated=await store.write(record.key,{...refreshed,client:"codex",phase:"requested",
         ...(rearmed?{rearmed:true}:{}),epoch:native.epoch,sourceTranscript:native.transcript},
         {expectedPhase:"requested",expectedExitAt:record.exitAt});
-      if(updated?.phase!=="requested" || updated.exitAt!==fresh.at || updated.knowledgeTransfer!==fresh.transfer)return null;
-      const message="Уточнение сохранено. Старую привязку к проекту не использовать. Повтори list_projects, затем только один штатный create_thread по точным аргументам хука. При неизвестном результате повтор запрещён.";
+      if(updated?.phase!=="requested" || updated.exitAt!==fresh.at || updated.knowledgeTransfer!==fresh.transfer ||
+          updated.ordinaryHandoff!==fresh.ordinaryHandoff)return null;
+      const message=(record.ordinaryExit ? "Свежая штатная сдача подтверждена. " : "Уточнение сохранено. ") +
+        "Повтори list_projects, затем только один штатный create_thread по точным аргументам хука. При неизвестном результате повтор запрещён.";
       if(event==="PostToolUse")return context(event,message);
       return input.stop_hook_active?null:{decision:"block",reason:message};
     }
-    else if (!record && (event === "PostToolUse" || event === "Stop") && Array.isArray(native.background) && !native.background.length) {
-      const hint = инструкцияКонтекста(native, proof?.entry);
-      if (hint && event === "PostToolUse") return context(event,hint);
-      if (hint && !input.stop_hook_active) {
-        const once=createHash("sha256").update("point:"+native.id+":"+native.epoch+":"+native.thresholdAt).digest("hex");
-        if(await store.reserve(once,{phase:"checkpoint-request",sourceID:native.id}))return {decision:"block",reason:hint};
-      }
-    }
+  }
+  if(!record && proof?.receipt){
+    proof={...proof,receipt:передачаШтатнойСдачи(native,proof)};
   }
   const current = входМерки(native, proof, authorization, { projectTrusted, repeat: input.stop_hook_active === true });
   if(rearmed)current.session.rearmed=true;

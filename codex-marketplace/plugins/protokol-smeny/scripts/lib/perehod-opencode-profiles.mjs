@@ -2,7 +2,7 @@
 import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { spawnSync } from "node:child_process";
 import { судить, путиИнструмента } from "./zamok.mjs";
 import { найтиНастройки } from "./nastroyki.mjs";
@@ -56,7 +56,9 @@ export function работаOpenCode(messages, id) {
       const s = part.state, at = stamp(part.time?.completed), start = stamp(part.time?.ran ?? part.time?.created);
       if (!["completed", "error"].includes(s?.status) || !at || !start || start > at) return null;
       if (part.name === "shell") {
-        commands.push({ command: s.input?.command, at, start, success: s.status === "completed" && s.metadata?.status === "completed" && s.metadata?.exit === 0 });
+        commands.push({ command: s.input?.command, workdir:s.input?.workdir??s.input?.cwd,
+          output:s.output??s.metadata?.output, at, start,
+          success: s.status === "completed" && s.metadata?.status === "completed" && s.metadata?.exit === 0 });
       } else if (!["read", "glob", "grep", "webfetch", "websearch", "skill", "question"].includes(part.name) && at>=lastWriteAt) {
         const path=s.input?.path ?? s.input?.filePath ?? s.input?.file_path;
         lastWritePath = ["write","edit"].includes(part.name) && s.status==="completed" && typeof path==="string" ? path : null;
@@ -76,7 +78,25 @@ export function командаСдачиOpenCode(command, profile, cwd, id) {
   }
   const tokens = [...text.matchAll(/'([^']*)'|"([^"]*)"|([^\s'"]+)/g)].map(m => m[1] ?? m[2] ?? m[3]);
   if (tokens[0] === "&") tokens.shift();
-  const exe = tokens.shift(); if (!exe || !/(?:^|[\\/])python(?:3(?:\.\d+)?)?(?:\.exe)?$/i.test(exe)) return null;
+  const exe = tokens.shift();
+  if(profile==="portable"){
+    const executable=(exe??"").replaceAll("\\","/");
+    if(executable.split("/").at(-1)==="protokol-vyhod"){
+      const wrapper=fileURLToPath(new URL("../../bin/protokol-vyhod",import.meta.url));
+      try{
+        const isStock=executable==="protokol-vyhod" || physical(resolve(cwd,executable))===physical(wrapper);
+        return isStock && JSON.stringify(tokens)===JSON.stringify(["--сессия",id,"--сдаю"]) ? "exit" : null;
+      }catch{return null;}
+    }
+    const script=tokens.shift();
+    try {
+      if(/(?:^|[\\/])node(?:\.exe)?$/i.test(exe??"") && script &&
+          physical(resolve(cwd,script))===physical(fileURLToPath(new URL("../vyhod.mjs",import.meta.url))) &&
+          JSON.stringify(tokens)===JSON.stringify(["--сессия",id,"--сдаю"]))return "exit";
+    }catch{ /* An unknown script is not the stock exit. */ }
+    return null;
+  }
+  if (!exe || !/(?:^|[\\/])python(?:3(?:\.\d+)?)?(?:\.exe)?$/i.test(exe)) return null;
   if (tokens[0] === "-X" && tokens[1] === "utf8") tokens.splice(0, 2);
   const script = tokens.shift();
   try {

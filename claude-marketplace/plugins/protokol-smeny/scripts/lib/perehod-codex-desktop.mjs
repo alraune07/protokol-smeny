@@ -9,7 +9,7 @@ import { оценитьПереход, ПЕРВЫЙ_ВХОД } from "./perehod-s
 const wait = reason => ({ action: "wait", reason });
 const same = (plan, input) => {
   const fresh = оценитьПереход(input);
-  return fresh.action === "create" && fresh.key === plan.key && fresh.mode === plan.mode && fresh.exitAt === plan.exitAt && fresh.knowledgeTransfer === plan.knowledgeTransfer &&
+  return fresh.action === "create" && fresh.key === plan.key && fresh.mode === plan.mode && fresh.ordinaryExit === plan.ordinaryExit && fresh.ordinaryHandoff === plan.ordinaryHandoff && fresh.exitAt === plan.exitAt && fresh.knowledgeTransfer === plan.knowledgeTransfer &&
     isDeepStrictEqual(fresh.model, plan.model) && fresh.effort === plan.effort &&
     fresh.agent === plan.agent && fresh.permissionsFingerprint === plan.permissionsFingerprint;
 };
@@ -43,7 +43,7 @@ export async function запроситьDesktop(input, store) {
   if (previous && previous.phase!=="review-declined") return previous.phase === "entered" ? { action: "done", successorID: previous.successorID } : wait("already-requested");
   if (!await store.reserve(plan.key, { ...plan, client: "codex", phase: "requested", ...(input.session.rearmed ? {rearmed:true}:{}), epoch: input.session.epoch, sourceTranscript: input.session.transcript })) return wait("reserved");
   return { ...plan, action: "request-desktop", reason:
-    (plan.mode === "context" ? "Контекст сохранён. Полная сдача и проверки выпуска остаются отдельными. " : "Смена штатно сдана после собственного порога. ") +
+    (plan.mode === "context" && !plan.ordinaryExit ? "Контекст сохранён. Полная сдача и проверки выпуска остаются отдельными. " : "Смена штатно сдана после собственного порога. ") +
     "Выполни один переход штатными инструментами Codex Desktop: " +
     "сначала list_projects, выбери единственный local-проект с физическим корнем " + JSON.stringify(plan.cwd) +
     ", затем create_thread с target project/local, прежними моделью/effort и следующим prompt:\n" + поручениеНовогоCodex(plan) +

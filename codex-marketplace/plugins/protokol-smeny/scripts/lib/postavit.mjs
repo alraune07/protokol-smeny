@@ -25,6 +25,8 @@ const ШАБЛОНЫ = {
   передача: /^(?:handoff|передача)[^/\\]*\.md$/i,
   долги: /^(?:dolgi|долги|debts?|todo)[^/\\]*\.md$/i,
 };
+import { завестиЯщик } from "./pisma-vhoda.mjs";
+
 const ПАПКИ_ДОКУМЕНТОВ = ["", "docs", join("docs", "governance"), "doc", "documentation", "notes"];
 
 /** Корень проекта: ближайшая папка с .git от `откуда` вверх, не выше домашней; null — нет границы. */
@@ -246,6 +248,7 @@ export function установить(откуда, { писать = false, об�
         }
         const з = н && typeof н === "object" && !Array.isArray(н) ? добавитьВИгнор(корень, очиститьДерево(н)) : "";
         if (з) записано.push(з);
+        if (н && typeof н === "object" && !Array.isArray(н)) записано.push(...завестиЯщик(корень));
       }
       return { корень, файл, уже: true, записано };
     }
@@ -255,6 +258,7 @@ export function установить(откуда, { писать = false, об�
       mkdirSync(dirname(файл), { recursive: true });
       записатьСостояние(файл, JSON.stringify(настройки, null, 2) + "\n");
       записано.push(ПУТЬ_НАСТРОЕК.replace(/\\/g, "/"));
+      записано.push(...завестиЯщик(корень));
       const з = добавитьВИгнор(корень, настройки);
       if (з) записано.push(з);
     }
