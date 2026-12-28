@@ -36,12 +36,12 @@ function inventory(root,dir,commit){
 function log(row){
   check(typeof row.output==="string"&&row.output.trim().length>=8&&row.output.length<=32768&&hash(row.output)===row.log,"нет точной выдержки прогона");
 }
-export function verifyMutations({commit,challenge,dir,root}){
+export function verifyMutations({commit,challenge,dir,root,judgment="PASS"}){
   check(typeof commit==="string"&&/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(commit)&&isAbsolute(dir),"нет версии");
   const file=load(join(dir,commit+".mutations.json"));
   const lines=challenge.replace(/^\uFEFF/,"").trim().split(/\r?\n/);
   const marks=lines.filter(x=>/^MUTATION REVIEW\b/.test(x.trim()));
-  check(marks.length===1&&marks[0]==="MUTATION REVIEW "+commit+" "+file.sha&&lines.at(-1)==="REVIEW CHALLENGE PASS "+commit,"опровергатель не подтвердил точный прогон");
+  check(marks.length===1&&marks[0]==="MUTATION REVIEW "+commit+" "+file.sha&&["PASS","FIX"].includes(judgment)&&lines.at(-1)==="REVIEW CHALLENGE "+judgment+" "+commit,"опровергатель не подтвердил точный прогон");
   const v=JSON.parse(file.text);
   check(v.schema===1&&v.commit===commit&&words(v.scope)&&Array.isArray(v.runs)&&v.runs.length>0&&v.runs.length<=128,"требуется прогон на этой версии");
   const expected=inventory(root,dir,commit),seen=new Set(),files=new Map();

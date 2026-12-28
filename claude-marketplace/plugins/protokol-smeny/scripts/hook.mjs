@@ -172,13 +172,27 @@ function ответитьИВыйти(объект) {
 
 let н = process.env.CLAUDE_PROJECT_DIR ? найтиНастройки(process.env.CLAUDE_PROJECT_DIR) : null;
 /* Не наш проект — ни слова, ни решения, ни ожидания ввода: хук обязан быть невидим. */
-if (н && !н.есть) process.exit(0);
+if (н && !н.есть && !reviewRoot(process.env.CLAUDE_PROJECT_DIR)) process.exit(0);
 
+import { budgetHook, reviewRoot } from "./lib/review-budget.mjs";
 const вход = await прочестьВход();
+const сессия = чистыйНомер(вход.session_id);
+if(process.env.PROTOKOL_DISPATCH_PARENT!=="codex" && вход.порогOpenCode===undefined){
+  const event={...вход,hook_event_name:событие,cwd:process.env.CLAUDE_PROJECT_DIR||вход.cwd};
+  const budget=budgetHook(event);
+  if(budget) {
+    await new Promise(done=>process.stdout.write(JSON.stringify(budget),done));
+    process.exit(0);
+  }
+  if(событие==="PreToolUse" && reviewRoot(event.cwd) &&
+     /(?:^|\s)(?:push|merge)(?:\s|$)/i.test(String(event.tool_input?.command??""))){
+    const reason=(await import("./lib/review-pair.mjs")).release(event);
+    if(reason)ответитьИВыйти(reason);
+  }
+}
 if (!н) н = найтиНастройки(вход.cwd || process.cwd());
 if (!н.есть) process.exit(0);
 
-const сессия = чистыйНомер(вход.session_id);
 /** Причина держания замка отправки (все причины разом) — вычисляется в условии ветки PreToolUse. */
 let причинаОтправки = null;
 

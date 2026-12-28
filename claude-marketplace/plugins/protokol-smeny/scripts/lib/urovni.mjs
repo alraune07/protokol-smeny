@@ -28,10 +28,13 @@ import { звеньяКоманды, подкомандаGit } from "./zamok.mjs
 export const ПОРЯДОК = ["зелёный", "жёлтый", "красный"];
 const ФАЙЛ_НАСТРОЕК = ".protokol/nastroyki.json";
 
-function гит(корень, ...аргументы) {
+function гит(корень, предел, ...аргументы) {
+  const timeout=предел ? Math.ceil(предел-performance.now()) : 30_000;
+  if(timeout<1)throw Error("Истёк срок определения риска");
   try {
-    return execFileSync("git", ["-C", корень, "-c", "core.quotepath=false", ...аргументы], { encoding: "utf8", windowsHide: true, timeout: 30_000, stdio: ["ignore", "pipe", "ignore"], maxBuffer: 64 << 20 });
-  } catch {
+    return execFileSync("git", ["-C", корень, "-c", "core.quotepath=false", ...аргументы], { encoding: "utf8", windowsHide: true, timeout, stdio: ["ignore", "pipe", "ignore"], maxBuffer: 64 << 20 });
+  } catch (e) {
+    if(предел && e.status!==1 && e.status!==128)throw e;
     return null;
   }
 }
@@ -77,18 +80,18 @@ export function уровеньПутей(пути, п) {
  * местные main, master. ⚠️ Предел, названный вслух: местную main (и origin/main — местную ссылку) может переписать тот, кто пушит;
  * настоящий заслон — защита основной ветки на сервере проекта.
  */
-export function веткаСудья(корень) {
+export function веткаСудья(корень, предел) {
   for (const в of ["origin/main", "origin/master", "main", "master"]) {
-    if (гит(корень, "rev-parse", "--verify", "--quiet", `${в}^{commit}`)) return в;
+    if (гит(корень, предел, "rev-parse", "--verify", "--quiet", `${в}^{commit}`)) return в;
   }
   return null;
 }
 
 /** Настройки проекта из ветки-судьи (объект) или null. */
-export function настройкиСудьи(корень) {
-  const в = веткаСудья(корень);
+export function настройкиСудьи(корень, предел, база) {
+  const в = база || веткаСудья(корень, предел);
   if (!в) return null;
-  const текст = гит(корень, "show", `${в}:${ФАЙЛ_НАСТРОЕК}`);
+  const текст = гит(корень, предел, "show", `${в}:${ФАЙЛ_НАСТРОЕК}`);
   try {
     return текст === null ? null : JSON.parse(текст);
   } catch {
@@ -124,10 +127,10 @@ export function дверьСвоя(вход, ветка) {
 }
 
 /** Пути пакета (с -z): коммиты ветки сверх судьи, несохранённое и новые файлы — с пометкой «удалён». null — не узнать. */
-export function путиПакета(корень, судья) {
-  const сКоммитов = гит(корень, "diff", "-z", "--name-status", "--no-renames", `${судья}...HEAD`);
-  const несохранённое = гит(корень, "diff", "-z", "--name-status", "--no-renames", "HEAD");
-  const новые = гит(корень, "ls-files", "-z", "--others", "--exclude-standard");
+export function путиПакета(корень, судья, предел) {
+  const сКоммитов = гит(корень, предел, "diff", "-z", "--name-status", "--no-renames", `${судья}...HEAD`);
+  const несохранённое = гит(корень, предел, "diff", "-z", "--name-status", "--no-renames", "HEAD");
+  const новые = гит(корень, предел, "ls-files", "-z", "--others", "--exclude-standard");
   if (сКоммитов === null || несохранённое === null || новые === null) return null;
   const итог = new Map();
   for (const вывод of [сКоммитов, несохранённое]) {

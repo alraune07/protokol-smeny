@@ -38,35 +38,91 @@ export function researchProfile(dir){
  return external?'external':null;
 }
 export function enrolled(dir){return researchProfile(dir)!==null;}
-export const guide='Каждый пакет кода, протокола, настроек и выпуска проходит двух независимых ревизоров до установки или отправки. Первый ищет опровержения и воспроизводит ошибки. Второй получает только чистый diff в отдельном сеансе без истории и подсказок автора. Сохрани оба заключения для текущей версии, разбери замечания, после правок повтори проверку. До разработки назови механизм, версию источника и проверяемую гипотезу. При приёмке покажи опыт на копии, выбор и причину, место применения и повторную проверку. Опровергатель сам ищет вывод обычным вопросом без имён. Запрос и результат сохрани. Для кода и проверок обязательны мутации в копии, с контрольным запуском до и после. Покажи, что сломано, чем замечено и какие изменения прошли незамеченными. Формат доказательств в scripts/lib/WORLD.md рядом с review-pair.mjs. Сверь scripts/lib/WORLD.md в пакете. Журнал, вопрос, вход, техническая смена окна и восстановление свободны.';
+import {packageRisk,expectMerge,lineId,reviewRoot} from "./review-budget.mjs";
+import {настройкиСудьи} from "./urovni.mjs";
+import {отпечатокКода} from "./otpechatok.mjs";
+import {прочестьСвидетельство} from "./paket.mjs";
+export const guide='У каждой линии собственные пакеты. Сначала собери правки по одному поручению. Зелёный риск — 0 ревизоров. Жёлтый — 1 опровергатель, красный — опровергатель и слепой, по одному запуску в чистых сеансах. После замечаний повтори автоматические тесты. Дополнительная ревизия при существенном риске только с разрешения владельца. Непроверенный критический выпуск удержи. После слияния новое поручение получает отдельный круг в той же смене. Окно, сжатие и переименование пакета лимит не обновляют. До разработки назови механизм, версию источника и проверяемую гипотезу. При приёмке покажи опыт на копии, выбор и причину, место применения и повторную проверку. Опровергатель сам ищет вывод обычным вопросом без имён. Запрос и результат сохрани. Для кода и проверок обязательны мутации в копии, с контрольным запуском до и после. Покажи, что сломано, чем замечено и какие изменения прошли незамеченными. Формат доказательств в scripts/lib/WORLD.md рядом с review-pair.mjs. Сверь scripts/lib/WORLD.md в пакете. Журнал, вопрос, вход, техническая смена окна и восстановление свободны.';
 const git=(cwd,...args)=>execFileSync('git',['--no-optional-locks','-C',cwd,...args],{windowsHide:true,encoding:'utf8',timeout:4500,stdio:['ignore','pipe','ignore']}).trim();
 const sha=/^[a-f0-9]{40}$/;
 const ensure=(ok,why)=>{if(!ok)throw Error(why)};
-export function reports(commit,author,dir=join(home,'.config/protokol-smeny/reviews'),root,project){
- let challenge;
- ensure(typeof commit==='string' && (sha.test(commit)||/^[a-f0-9]{64}$/.test(commit)),'Не определена версия');
- ensure(typeof author==='string'&&/^[a-z0-9_-]{8,100}$/i.test(author),'Не определён ID отправителя');
- if(!project&&root)project=projectKey(root);
- const seen=new Set([author.toLowerCase()]);
- for(const role of ['challenge','blind']){
-  const path=join(dir,commit+'.'+role+'.md');
-  const err='Нужен отчёт '+role+' для '+commit;
-  ensure(existsSync(path),err);
-  const st=lstatSync(path);
-  ensure(st.isFile()&&st.nlink===1&&!st.isSymbolicLink()&&!relative(real(path),path)&&st.size<=262144,err);
-  const raw=readFileSync(path,'utf8');
-  if(role==='challenge')challenge=raw;
-  const [header,...body]=raw.replace(/^\uFEFF/,'').trim().split(/\r?\n/);
-  const id=/^Reviewer: ([a-z0-9_-]{8,100})$/i.exec(header)?.[1]?.toLowerCase();
-  ensure(id&&!seen.has(id)&&body.pop()==='REVIEW '+role.toUpperCase()+' PASS '+commit&&body.join('').trim(),err);
-  seen.add(id);
- }
- ensure(typeof verifyWorld==='function','Не загружена проверка WORLD.md');
- ensure(verifyWorld({commit,author,dir,challenge,project})===true,'Не подтверждено применение опыта');
- ensure(typeof verifyMutations==='function','Не загружена проверка мутаций');
- ensure(verifyMutations({commit,dir,challenge,root})===true,'Не подтверждён прогон мутаций');
- return true;
+// A correction can reuse its original review only within the independently
+// recorded scope. Never re-label a FIX verdict as a PASS for another SHA.
+export function checkCorrections(root,source,target,allowed,risk) {
+  ensure(root && sha.test(source) && sha.test(target) && source!==target,"Не установлена исходная редакция");
+  ensure(git(root,"rev-parse","HEAD")===target && !git(root,"status","--porcelain","--untracked-files=normal"),
+    "Проверки исправления требуют чистой проверяемой версии");
+  ensure(!git(root,"merge-base","--is-ancestor",source,target),"Чужая история исправления");
+  ensure(packageRisk(root,source)===risk && packageRisk(root,target)===risk,"Изменился риск пакета");
+  const changed=git(root,"diff","--no-renames","--name-status","-z",source,target,"--").split("\0");
+  if(changed.at(-1)==="")changed.pop();
+  ensure(allowed.size>0 && changed.length===2*allowed.size,"Исправление за пределами замечаний");
+  for(let i=0;i<changed.length;i+=2){
+    const path=changed[i+1];
+    ensure(changed[i]==="M" && allowed.has(path) && !/(?:^|\/)(?:tests?|__tests__|[.]github|[.]woodpecker|[.]protokol)(?:\/|$)|[.](?:test|spec)[.]|(?:^|\/)(?:package(?:-lock)?[.]json|proverki[.]mjs)$/i.test(path),
+      "Требуется отдельная проверка изменённого состава");
+    for(const commit of [source,target]){
+      const row=git(root,"ls-tree","-z",commit,"--",path);
+      ensure(/^100644 blob /.test(row) && row.split("\t").at(-1)===path+"\0","Изменена форма файла");
+    }
+  }
+  const settings=настройкиСудьи(root);
+  const proof=прочестьСвидетельство(root);
+  const current=settings && отпечатокКода(root,settings);
+  ensure(settings && proof && current?.файлов>0 && proof.режим==="полные" &&
+    proof.команда===settings.проверки && proof.отпечаток===current.отпечаток &&
+    proof.файлов===current.файлов && proof.commit===target,
+    "Нужны полные автоматические проверки именно исправленного коммита");
+  return true;
 }
+
+export function reports(commit,author,dir=join(home,'.config/protokol-smeny/reviews'),root,project){
+  ensure(typeof commit==="string" && (sha.test(commit)||/^[a-f0-9]{64}$/.test(commit)),"Не определена версия");
+  ensure(typeof author==="string" && /^[a-z0-9_-]{8,100}$/i.test(author),"Не определён ID отправителя");
+  if(!project && root)project=projectKey(root);
+  const risk=root && sha.test(commit) ? packageRisk(root,commit) : 2;
+  if(risk===0)return true;
+  const link=join(dir,commit+".corrects");
+  const original=existsSync(link)?readReviewFile(link).trim():commit;
+  const corrected=original!==commit;
+  ensure(!corrected || (root && sha.test(original) && sha.test(commit)),"Неизвестный источник исправлений");
+  const seen=new Set([author.toLowerCase()]);
+  const allowed=new Set();
+  let challenge,judgment;
+  for(const role of ["challenge","blind"].slice(0,risk)){
+    const raw=readReviewFile(join(dir,original+"."+role+".md"));
+    const [header,...body]=raw.replace(/^\uFEFF/,"").trim().split(/\r?\n/);
+    const id=/^Reviewer: ([a-z0-9_-]{8,100})$/i.exec(header)?.[1]?.toLowerCase();
+    const last=body.pop();
+    const verdict=last==="REVIEW "+role.toUpperCase()+" FIX "+original ? "FIX" : "PASS";
+    ensure(id&&!seen.has(id)&&body.join("").trim()&&last==="REVIEW "+role.toUpperCase()+" "+verdict+" "+original,
+      "Не подтверждено заключение "+role);
+    seen.add(id);
+    if(verdict==="FIX"){
+      ensure(corrected,"Открытые замечания");
+      const paths=body.filter(line=>line.startsWith("AUTO-FIX ")).map(line=>line.slice(9));
+      ensure(paths.length && paths.every(p=>p && !p.includes("..") && !/[\x00-\x1f:*?\\]/.test(p)),
+        "Ревизор не подтвердил границы автоматической проверки");
+      for(const path of paths)allowed.add(path);
+    }
+    if(role==="challenge"){challenge=raw;judgment=verdict;}
+  }
+  ensure(typeof verifyWorld==="function" && verifyWorld({commit:original,author,dir,challenge,project,judgment})===true,
+    "Не подтверждено применение опыта");
+  ensure(typeof verifyMutations==="function" && verifyMutations({commit:original,dir,challenge,root,judgment})===true,
+    "Не подтверждён прогон мутаций");
+  if(corrected)checkCorrections(root,original,commit,allowed,risk);
+  return true;
+}
+
+function readReviewFile(path){
+  ensure(existsSync(path),"Нет отчёта "+path.split(/[\\/]/).at(-1));
+  const st=lstatSync(path);
+  ensure(st.isFile()&&st.nlink===1&&!st.isSymbolicLink()&&!relative(real(path),path)&&st.size<=262144,
+    "Недопустимый файл ревизии");
+  return readFileSync(path,"utf8");
+}
+
 function deny(reason){return {hookSpecificOutput:{hookEventName:'PreToolUse',permissionDecision:'deny',permissionDecisionReason:'Выпуск удержан. '+reason+' '+guide}}}
 export function release(input,verify=reports){
  const t=input.tool_input||{},command=String(t.command??t.cmd??''),tool=input.tool_name||'';
@@ -88,7 +144,7 @@ export function release(input,verify=reports){
    const m=/^--(?:git-dir|work-tree)(?:=(.*))?$/.exec(v);
    return m?[resolve(work,m[1]||a[i+1]||'.')]:[];
  }));
- if(![...dirs,...hints,work,from].some(enrolled))return;
+ if(![...dirs,...hints,work,from].some(dir=>enrolled(dir)||reviewRoot(dir)))return;
  try{
   ensure(!/push_files|merge_pull_request/i.test(tool)&&!hints.length&&parts.length===1&&!/[;&|\r\n$<>]/.test(command),'Одна явная команда git или gh с проверяемой версией.');
   const {глагол:bin,аргументы:a}=parts[0];
@@ -112,5 +168,9 @@ export function release(input,verify=reports){
   verify(commit,String(input.session_id||'').toLowerCase(),undefined,root,projectKey(root));
   ensure(typeof checkDebtRelease==='function','Не загружена сверка долгов');
   checkDebtRelease(root,commit);
+  if((bin==="gh" && a[0]==="pr" && a[1]==="merge") || (bin==="git" && a[0]==="merge" && a[1]==="--ff-only")){
+    const origin=reviewRoot(from) || reviewRoot(root);
+    if(origin)expectMerge(input,lineId(origin));
+  }
  }catch(e){return deny(e.message)}
 }

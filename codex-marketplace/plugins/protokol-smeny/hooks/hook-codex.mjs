@@ -14,6 +14,7 @@ import { записатьСостояние } from "../scripts/lib/sostoyanie.mj
 import { когдаСдана } from "../scripts/lib/porog.mjs";
 import { docsLibrary } from "../scripts/lib/python-reference.mjs";
 import { entryAdvice, entryExamHold } from "./entry-skills.mjs";
+import {budgetHook} from "../scripts/lib/review-budget.mjs";
 import { переходDesktopCodex } from "../scripts/lib/perehod-codex-router.mjs";
 import { контекстПередан } from "../scripts/lib/perehod-konteksta.mjs";
 import { входПереходаCodex } from "../scripts/lib/perehod-codex-native.mjs";
@@ -146,7 +147,7 @@ function legacy(event, input) {
     if (event === "Stop") entry.передачаКонтекста = input.передачаКонтекста === true;
     const child = spawnSync(process.execPath, [engine, event], {
       cwd: entry.cwd,
-      env: { ...process.env, CLAUDE_PROJECT_DIR: entry.cwd, CLAUDE_CODE_SESSION_ID: entry.session_id },
+      env: { ...process.env, CLAUDE_PROJECT_DIR: entry.cwd, CLAUDE_CODE_SESSION_ID: entry.session_id, PROTOKOL_DISPATCH_PARENT:"codex" },
       input: JSON.stringify(entry),
       encoding: "utf8",
       windowsHide: true,
@@ -333,6 +334,10 @@ function run(input) {
 let input;
 try {
   input = JSON.parse(readFileSync(0, "utf8"));
+  const stopped=budgetHook(input);
+  if(stopped){
+    process.stdout.write(JSON.stringify(stopped));
+  }else{
   // Один удостоверенный путь для всех Stop-веток и независимого Desktop reader.
   if (input.hook_event_name === "Stop") {
     input = входыПрибора(input)[0];
@@ -400,6 +405,7 @@ try {
     } catch { /* Optional display cannot override entry, release or transition gates. */ }
   }
   process.stdout.write(JSON.stringify(result));
+  }
 } catch (error) {
   process.stderr.write("Протокол Codex: " + безНевидимых(error.message) + "\n");
   process.exitCode = input?.hook_event_name === "PreToolUse" ? 2 : 1;

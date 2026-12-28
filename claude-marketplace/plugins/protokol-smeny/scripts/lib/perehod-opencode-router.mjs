@@ -2,6 +2,7 @@
 import { lineage } from "./continuity.mjs";
 import { join, resolve } from "node:path";
 import { eventForLine } from "./research-events.mjs";
+import {budgetHook} from "./review-budget.mjs";
 import { release as checkPackage } from "./review-pair.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import { realpathSync, readFileSync, readdirSync, statSync } from "node:fs";
@@ -413,8 +414,13 @@ export function роутерПереходаOpenCode(ctx, directory, { projectTr
       }
       return false;
     },
-    research(input){return eventForLine({...input,cwd});},
+    research(input){
+      budgetHook({...input,cwd});
+      return eventForLine({...input,cwd});
+    },
     protect(input){
+      const block=budgetHook({...input,cwd,hook_event_name:"PreToolUse"});
+      if(block)return block.hookSpecificOutput.permissionDecisionReason;
       // Some project bridges replace the generic entry hook. Check before dispatch.
       const refusal=checkPackage({...input,cwd})?.hookSpecificOutput?.permissionDecisionReason;
       if(refusal)return refusal;

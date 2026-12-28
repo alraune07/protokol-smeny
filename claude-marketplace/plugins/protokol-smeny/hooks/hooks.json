@@ -28,7 +28,7 @@
             "timeout": 120
           }
         ],
-        "matcher": "Edit|Write|MultiEdit|NotebookEdit|Bash|PowerShell|mcp__.*"
+        "matcher": "Agent|Task|Edit|Write|MultiEdit|NotebookEdit|Bash|PowerShell|mcp__.*"
       }
     ],
     "PostToolUse": [

@@ -38,7 +38,7 @@ function proof(dir,commit,kind,section,needle){
   must(evidence&&lines.some(line=>line.includes(needle)),kind+' · наблюдение отсутствует в приложении');
   return evidence;
 }
-export function verifyWorld({commit,author,dir,challenge,project}={}){
+export function verifyWorld({commit,author,dir,challenge,project,judgment="PASS"}={}){
   must(typeof commit==='string'&&/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(commit),'требуется полная версия');
   must(typeof author==='string'&&id.test(author)&&typeof dir==='string'&&isAbsolute(dir),'автор или папка');
   if(commit.length===64)must(read(dir,commit+'.manifest.txt').hash===commit,'опись изменилась');
@@ -84,7 +84,7 @@ export function verifyWorld({commit,author,dir,challenge,project}={}){
   must(typeof challenge==='string','нужен полный отзыв опровергателя');
   const lines=challenge.replace(/^\uFEFF/,'').trim().split(/\r?\n/);
   const who=/^Reviewer: ([a-z0-9_-]{8,100})$/i.exec(lines.shift())?.[1];
-  must(who&&who.toLowerCase()!==author.toLowerCase()&&lines.pop()==='REVIEW CHALLENGE PASS '+commit,'несовпадение ревизора или его заключения');
+  must(who&&who.toLowerCase()!==author.toLowerCase()&&['PASS','FIX'].includes(judgment)&&lines.pop()==='REVIEW CHALLENGE '+judgment+' '+commit,'несовпадение ревизора или его заключения');
   const marks=lines.filter(x=>/^WORLD REVIEW\b/.test(x.trim()));
   must(marks.length===1&&marks[0]==='WORLD REVIEW '+commit+' '+file.hash,'опровергатель не подтвердил точный комплект');
   fact(lines.filter(x=>x!==marks[0]&&!/^MUTATION REVIEW\b/.test(x.trim())).join(' ').trim(),'собственное заключение опровергателя');
