@@ -1,6 +1,6 @@
 {
   ".claude-plugin/marketplace.json": "0d9b50aca4aab0d49ac55cfefcd7d7ca59244edbc84faef8b9385b4cae1a8a98",
-  ".opencode/plugins/huki-claude/index.js": "397540dc4ae723ee3b56d3e3df1d67bc5718f424b87d83ef5d69208cc6e700c7",
+  ".opencode/plugins/huki-claude/index.js": "911a4408ed958aa65206444a71860a043872e52216747062760996999f7243fb",
   "LICENSE": "efc9eb51d97867770104d83b4d1597f7bff2c6a5490e72c294e160a206797482",
   "README.md": "eb8ff36a02e57957629f5d189231412bb2159ad2a61cc347afb20c1e9d11e256",
   "SOURCE.txt": "933faa445192b1cdd0aef8afa25c810a82988e36fc9fe65232325b19b81e2354",
@@ -209,6 +209,6 @@
   "tests/history-0.12.34/owner-clients.mjs.txt": "c27a14d5f9876f5b46ac8c1101e7596ebabd0fbbb4a3533d4e64d082f3babe86",
   "tests/history-0.12.34/owner-event.mjs.txt": "25e7920cebe4a271584666842131b3bda52e841636a972d0c9c30104441c7b82",
   "tests/history-0.12.34/owner-legacy.mjs.txt": "fb727d4928657856e17de8af41647790823421af1e9156cf2a01075039a79d4a",
-  "tests/package-review.mjs": "3f20a5687ab440ca8336052e2fd40aa2ac66234aa6a403dca9b5545dc0a28634",
+  "tests/package-review.mjs": "c795d20dd9666c949da21e8dcb248f7320a64670efc6eb912bdf821877a4e779",
   "tests/search-status.mjs": "3d09ee690f6f085dda552a4062a0f7d46be6f4e92be63e3decbf96ecfcb7be77"
 }

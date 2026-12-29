@@ -102,18 +102,18 @@ test('duplicate, independent roles and attributed correction',()=>{
  writeFileSync(join(d,'.protokol/nastroyki.json'),'{"проект":"fixture"}');
  const call=launch(d,'challenge','Check the complete package');
  assert.equal(budgetHook(call,'codex'),null);
- assert.ok(denied(budgetHook({...call,tool_input:{...call.tool_input,message:'different'}},'codex')));
+ assert.ok(denied(budgetHook({...call,tool_input:{...call.tool_input,message:'Risk of different operation under the same ID'}},'codex')));
  assert.ok(denied(budgetHook({...call,tool_use_id:randomUUID()},'codex')));
  assert.equal(budgetHook(launch(d,'blind','Assess clean diff only'),'codex'),null);
  assert.ok(denied(budgetHook(launch(d,'challenge',''),'codex')));
  assert.equal(budgetHook(launch(d,'challenge','Risk of stale state after cancellation'),'codex'),null);
  assert.ok(denied(budgetHook({...launch(d,'challenge','A wrong generation risk'),target_line:'other'},'codex')));
- assert.ok(denied(budgetHook({...launch(d,'blind','Attempt after cancellation'),cancelled:true},'codex')));
+ assert.ok(denied(budgetHook({...launch(d,'blind','Risk from retry after cancellation'),cancelled:true},'codex')));
  const first=reviewStatus(lineId(d)).reviews;
  assert.equal(first.length,3);
  assert.ok(denied(budgetHook(launch(d,'challenge2','Risk of stale state after cancellation'),'codex')));
  const success={...call,hook_event_name:'PostToolUse',tool_response:{agent_id:'agent1'}};
- for(const fields of [{canceled:true},{tool_input:{...call.tool_input,message:'different'}},
+ for(const fields of [{canceled:true},{tool_input:{...call.tool_input,message:'Risk of different operation under the same ID'}},
     ...['canceled','interrupted','is_error','isError','aborted','running'].map(key=>({tool_response:{agent_id:'agent1',[key]:true}}))]){
    budgetHook({...success,...fields},'codex');
    assert.equal(reviewStatus(lineId(d)).reviews[0].phase,'unknown');

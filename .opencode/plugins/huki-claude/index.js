@@ -1850,8 +1850,13 @@ export default {
       порогСжатия = Number((await хранилище.get("порогСжатия"))?.порог) || ПОРОГ_ПО_УМОЛЧАНИЮ;
     } catch {}
 
-    const выполнить = async (событие, значение, вход, допСреда, операция) => {
-      if(событие==="PostToolUse")переходСмены?.research?.(вход);
+    const выполнить = async (событие, значение, вход, допСреда, операция, доставка) => {
+      if(событие==="PostToolUse"){
+        // Retain original subagent arguments and a native receipt for the
+        // review ledger only. Generic Claude hooks still get their usual text.
+        const evidence=операция && доставка ? {...вход,reviewOperation:операция,tool_response:доставка} : вход;
+        переходСмены?.research?.(evidence);
+      }
       if(событие==="UserPromptSubmit"&&КОРНИ.get(вход.session_id)?.агент===false)
         переходСмены?.research?.(вход,text=>положитьРазово(вход.session_id,text));
       if(событие==="PreToolUse"){
@@ -2388,6 +2393,16 @@ export default {
           ответИнструмента={content:ответИнструмента,ok:true,url:event.result?.url??event.input?.url,finalUrl:event.result?.finalUrl};
         for (const вар of варианты) {
           if (!переходСмены?.research && !хукиСобытия(папка, "PostToolUse", вар.имя).length) continue;
+          const review=event.tool==="subagent" || event.tool==="task";
+          const identity=review?{tool:event.tool,input:event.input??{},agent:event.agent??null}:undefined;
+          const result=event.result;
+          const native=review && result && typeof result==="object" && typeof result.agent_id==="string"
+            ? {...result, is_error:[event,event.metadata,result,result.metadata].some(x=>x&&(
+                x.error||x.isError||x.is_error||x.canceled||x.cancelled||x.interrupted||x.aborted||x.running||
+                x.pending||x.timed_out||x.timedOut||x.signal||x.killed||x.background||x.ok===false||
+                x.success===false||x.completed===false||[x.exit_code,x.exitCode,x.code].some(y=>y!=null&&y!==0)||
+                [x.status,x.state].some(y=>y!=null&&!/^(ok|success|completed)$/iu.test(String(y)))))}
+            : undefined;
           const итоги = await выполнить("PostToolUse", вар.имя, {
             ...основаВхода(sid, "PostToolUse", путь),
             tool_name: вар.имя,
@@ -2395,7 +2410,7 @@ export default {
             tool_response: этоЗаплатка ? { filePath: вар.ввод.file_path, content: ответИнструмента.content } : ответИнструмента,
             tool_use_id: event.id,
             ...(к.агент ? { agent_id: event.sessionID, agent_type: String(event.agent ?? "") } : {}),
-          });
+          }, undefined, identity, native);
           for (const р of итоги) {
             if (р.код === 2 && р.stderr.trim()) положитьРазово(sid, `Хук PostToolUse (${вар.имя}): ${р.stderr.trim()}`);
             const j = р.код === 0 ? разобратьJSON(р.stdout) : null;
