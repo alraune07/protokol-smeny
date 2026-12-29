@@ -2087,7 +2087,7 @@ export default {
             x.agent_id||x.parent_session_id||x.source_thread_id||x.sourceThreadId||x.delegated||x.automation_id||
             x.is_compaction||x.is_replay||x.replayed||x.is_automatic||x.is_tool_result||
             [x.role,x.source,x.origin,x.author?.role].some(y=>y!=null&&!/^(?:user|human|owner|direct|prompt|desktop|cli|vscode)$/i.test(y)));
-          if([event,event.metadata,event.message,п,п?.metadata].some(bad))evidence.reviewOriginInvalid=true;
+          if([event,event.metadata,event.message,event.message?.metadata,п,п?.metadata].some(bad))evidence.reviewOriginInvalid=true;
           if(supplied!=null){
             const messages=await сообщенияОкна(sid);
             const matching=messages.filter(m=>m.id===supplied);
@@ -2097,7 +2097,7 @@ export default {
               if(matching.length!==1||row.type!=="user"||row.text!==текст||bad(row)||bad(row.metadata)||
                  (row.sessionID!=null&&row.sessionID!==sid)||
                  [...messages].reverse().find(m=>m.type==="user")!==row)evidence.reviewOriginInvalid=true;
-              else evidence.reviewNativeID=supplied;
+              else if(!evidence.reviewOriginInvalid)evidence.reviewNativeID=supplied;
             }
           }
         }
@@ -2196,7 +2196,18 @@ export default {
           лог("НАСТРОЙКИ-БИТЫ", { sid: хвост(sid), tool: event.tool, файлов: битые.length });
         }
         for (const вар of решение === "deny" && битые.length ? [] : варианты) {
-          const итоги = await выполнить("PreToolUse", вар.имя, { ...основаВхода(sid, "PreToolUse", путь), tool_name: вар.имя, tool_input: вар.ввод, tool_use_id: event.id, ...агент }, undefined, {tool:event.tool,input:event.input??{},agent:event.agent??null});
+          const delivery = {};
+          if (event.tool === "subagent" || event.tool === "task") {
+            for (const part of [event, event.metadata, event.message, event.message?.metadata]) {
+              if (part?.is_replay || part?.replayed) delivery.is_replay = true;
+              if (part?.cancelled || part?.canceled) delivery.cancelled = true;
+              if (part?.interrupted || part?.aborted) delivery.interrupted = true;
+            }
+          }
+          const итоги = await выполнить("PreToolUse", вар.имя, {
+            ...основаВхода(sid, "PreToolUse", путь), tool_name: вар.имя,
+            tool_input: вар.ввод, tool_use_id: event.id, ...агент, ...delivery
+          }, undefined, {tool:event.tool,input:event.input??{},agent:event.agent??null});
           for (const р of итоги) {
             if (!р.ошибка) хуковСтартовало++;
             if (р.таймаут) неудачи.push(`${вар.имя}: срок вышел`);
@@ -2363,7 +2374,9 @@ export default {
         }).catch(() => {});
         const к = await корень(event.sessionID);
         const sid = к.корень;
-        if (запрет?.effect === "deny" && event.status === "completed") {
+        const completedReview = (event.tool === "subagent" || event.tool === "task") &&
+          /^(ok|success|succeeded|completed)$/iu.test(String(event.status));
+        if (запрет?.effect === "deny" && (event.status === "completed" || completedReview)) {
           // Запрет был, а инструмент всё же исполнился: проверку разрешения этот инструмент не спросил. Молчать нельзя.
           лог("ЗАПРЕТ-ПОТЕРЯН", { tool: event.tool, sid: хвост(sid) });
           положитьРазово(
@@ -2372,7 +2385,7 @@ export default {
           );
           return;
         }
-        if (event.status !== "completed") return; // PostToolUse у Claude — только на успех
+        if (event.status !== "completed" && !completedReview) return; // PostToolUse у Claude — только на успех
         // Судим теми же именами, что и до вызова (вариантыВызова): кодовый режим — сам и по именам инструментов в коде,
         // заплатка — Edit по каждому файлу. Прежде «после» шло одним именем и сырым вводом (находка слепого ревизора 25.11).
         const варианты = вариантыВызова(папка, event.tool, event.input, true);
@@ -2401,7 +2414,7 @@ export default {
                 x.error||x.isError||x.is_error||x.canceled||x.cancelled||x.interrupted||x.aborted||x.running||
                 x.pending||x.timed_out||x.timedOut||x.signal||x.killed||x.background||x.ok===false||
                 x.success===false||x.completed===false||[x.exit_code,x.exitCode,x.code].some(y=>y!=null&&y!==0)||
-                [x.status,x.state].some(y=>y!=null&&!/^(ok|success|completed)$/iu.test(String(y)))))}
+                [x.status,x.state].some(y=>y!=null&&!/^(ok|success|succeeded|completed)$/iu.test(String(y)))))}
             : undefined;
           const итоги = await выполнить("PostToolUse", вар.имя, {
             ...основаВхода(sid, "PostToolUse", путь),
