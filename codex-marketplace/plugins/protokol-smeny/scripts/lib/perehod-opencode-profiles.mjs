@@ -7,6 +7,7 @@ import { spawnSync } from "node:child_process";
 import { судить, путиИнструмента } from "./zamok.mjs";
 import { найтиНастройки } from "./nastroyki.mjs";
 import { обычныйJSON, свидетельстваPortable } from "./perehod-portable.mjs";
+import { legacyEntry, readLegacyExit } from "./perehod-legacy-receipts.mjs";
 const stamp = value => typeof value === "number" ? (Number.isSafeInteger(value) ? value : 0) : (Date.parse(value ?? "") || 0);
 const valid = id => typeof id === "string" && /^ses_[A-Za-z0-9]{1,75}$/.test(id);
 const physical = path => realpathSync.native(path);
@@ -163,8 +164,8 @@ export async function свидетельстваOpenCode(cwd, id, { projectTrust
         if(last?.когда===undefined||last.когда===null)return null;
         if(last.когда!==0){const t=stamp(last.когда);if(!t||t>now)return null;writes.push(t);}
       }
-      const receipt = scopedReceipt(join(home,".claude",profile === "sonentis" ? "otmetki-sonentis" : "otmetki","vyhod-sdan-"+id+".json"),id,cwd,epochAt,now);
-      return { profile, receipt, lastWriteAt: Math.max(0,...writes), entry: entryAt && entryAt <= now ? {id,cwd,at:entryAt,accepted:true,full:true} : null };
+      const receipt=readLegacyExit(home,profile,{id,cwd,client:"opencode",epochAt,now});
+      return { profile, receipt, lastWriteAt: Math.max(0,...writes), entry: legacyEntry(id,cwd,entryAt,entryAt && entryAt <= now) };
     }
     if (profile === "montage") {
       const sid="opencode-"+id, directory=join(cwd,".codex/montazh/state/sessions",sid), meta=обычныйJSON(join(directory,"session.json")),key=обычныйJSON(join(directory,"sled/klyuch.json"));

@@ -6,6 +6,7 @@ import { homedir } from "node:os";
 import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { обычныйJSON, свидетельстваPortable } from "./perehod-portable.mjs";
+import { legacyEntry, readLegacyExit } from "./perehod-legacy-receipts.mjs";
 import { найтиНастройки } from "./nastroyki.mjs";
 import { доводыПодготовкиGit } from "../git-podgotovka-codex.mjs";
 import { порогПроекта } from "./porog.mjs";
@@ -552,11 +553,9 @@ export async function свидетельстваПроектногоCodex(cwd, i
         full = result.записиЕсть === true && Array.isArray(result.неЗваны) && result.неЗваны.length === 0;
       }
     }
-    const handed = обычныйJSON(join(home, ".claude", line === "sonentis" ? "otmetki-sonentis" : "otmetki", "vyhod-sdan-" + id + ".json"));
-    let receipt = null;
-    try { if (handed?.сессия === id && realpathSync.native(handed.корень) === cwd && stamp(handed.когда)) receipt = { id, cwd, at: stamp(handed.когда) }; } catch { /* не свой корень */ }
+    const receipt=readLegacyExit(home,line,{id,cwd,client:"codex"});
     return { receipt, lastWriteAt: native.lastWriteAt, lastWritePath:native.lastWritePath,
-      entry: full ? { id, cwd, at, accepted: true, full: true } : null };
+      entry: legacyEntry(id,cwd,at,full) };
   }
   const adapter = join(cwd, ".codex/montazh/montazh.py"), directory = join(cwd, ".codex/montazh/state/sessions", id);
   const meta = обычныйJSON(join(directory, "session.json")), key = обычныйJSON(join(directory, "sled/klyuch.json"));
