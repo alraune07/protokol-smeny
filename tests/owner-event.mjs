@@ -10,6 +10,12 @@ import {randomUUID} from 'node:crypto';
 const base=resolve(process.argv[2]??'codex-marketplace/plugins/protokol-smeny');
 const temp=realpathSync.native(mkdtempSync(join(tmpdir(),'owner-event-proof-')));
 after(()=>rmSync(temp,{force:true,recursive:true,maxRetries:3}));
+
+import {execFileSync as fixtureGit} from 'node:child_process';
+for(const args of [['init','-q','-b','main'],['config','user.name','Local fixture'],
+ ['config','user.email','fixture@example.invalid'],['commit','--allow-empty','-qm','seed']])
+ fixtureGit('git',args,{cwd:temp,windowsHide:true,stdio:'pipe'});
+
 process.env.HOME=process.env.USERPROFILE=temp;
 const mod=await import(pathToFileURL(join(base,'scripts/lib/review-budget.mjs')));
 const {lineId,budgetHook,reviewStatus}=mod;
@@ -27,7 +33,7 @@ const send=(d,text,extras={})=>budgetHook({cwd:d,session_id:'owner',turn_id:rand
 const status=d=>reviewStatus(lineId(d));
 const count=d=>db(q=>q.prepare('SELECT count(*) n FROM packages WHERE line=?').get(lineId(d)).n);
 const baseTask='Новое поручение: К-100. Собери отчёт';
-const open=(d,text=baseTask)=>{send(d,text);const id=status(d).package;assert.ok(id);return id};
+const open=(d,text=baseTask)=>{send(d,text);if(text!==baseTask&&!text.startsWith('К100'))chooseNew(d,'owner');const id=status(d).package;assert.ok(id);return id};
 function unchanged(d,id,n=1){
  const s=status(d);
  assert.equal(s.package,id,'recipient changed');
@@ -50,25 +56,25 @@ test('missing task tag never matches a scoped command',()=>{
  const d=fixture(),id=open(d,'Подготовь договор');
  send(d,'К-098 принимаю. Подготовь отчёт');unchanged(d,id);
 });
-test('identical request after acceptance with fresh turn is a fresh generation',()=>{
+test('identical request after acceptance and explicit owner choice',()=>{
  const d=fixture(),words='Подготовь отчёт';
- const original=randomUUID();send(d,words,{turn_id:original});
+ const original=randomUUID();send(d,words,{turn_id:original});chooseNew(d,'owner');
  const id=status(d).package;
  send(d,'Принимаю');assert.ok(status(d).closed);
  send(d,words,{turn_id:original});assert.equal(status(d).package,id);
- send(d,words,{turn_id:randomUUID()});
+ send(d,words,{turn_id:randomUUID()});chooseNew(d,'owner');
  assert.notEqual(status(d).package,id);assert.equal(status(d).previous,id);assert.equal(count(d),2);
 });
 test('old bare acceptance replayed by another session and another envelope id',()=>{
  const d=fixture();open(d);send(d,'Принимаю');assert.ok(status(d).closed);
- send(d,'Подготовь договор');const id=status(d).package;
+ send(d,'Подготовь договор');chooseNew(d,'owner');const id=status(d).package;
  send(d,'Принимаю',{session_id:'forwarding-window',turn_id:randomUUID()});
  unchanged(d,id,2);
 });
 test('event alias preserved across new turn',()=>{
  const d=fixture();open(d);
  const message_id=randomUUID();send(d,'Принимаю',{message_id});
- send(d,'Подготовь договор');const id=status(d).package;
+ send(d,'Подготовь договор');chooseNew(d,'owner');const id=status(d).package;
  send(d,'Принимаю',{message_id});unchanged(d,id,2);
 });
 test('wrong generation cannot close current even for matching task number',()=>{
@@ -82,7 +88,7 @@ test('reject unproven session for bare command before any handoff',()=>{
 });
 test('matched tag plus separate next instruction',()=>{
  const d=fixture();const id=open(d);
- send(d,'Да, принимаю К-100. Подготовь отчёт');
+ send(d,'Да, принимаю К-100. К-101. Подготовь отчёт');
  assert.equal(status(d).previous,id);assert.equal(count(d),2);
 });
 test('old nested or synthetic prompts do not grant any authority',()=>{
@@ -94,7 +100,7 @@ test('old nested or synthetic prompts do not grant any authority',()=>{
 test('a late acceptance is not approval for the next task',()=>{
  const d=fixture();open(d);
  const event=randomUUID();send(d,'Принимаю',{turn_id:event});
- send(d,'Подготовь договор');const id=status(d).package;
+ send(d,'Подготовь договор');chooseNew(d,'owner');const id=status(d).package;
  send(d,'Принимаю',{turn_id:event});unchanged(d,id,2);
 });
 test('same message may not be recycled by changing its body',()=>{
@@ -127,12 +133,13 @@ test('unknown, cancelled, incomplete or duplicated transfer cannot authorize a d
   const d=fixture(),id=open(d);
   transfer(d,'owner','receiver',bad);
   if(bad.duplicate)transfer(d,'owner','receiver2');
-  send(d,'Да, принимаю К-100. Подготовь отчёт',{session_id:'receiver'});unchanged(d,id);
+  send(d,'Да, принимаю К-100. К-101. Подготовь отчёт',{session_id:'receiver'});unchanged(d,id);
  }
 });
 test('old bare acknowledgement replayed inside a new owner window',()=>{
  const d=fixture();open(d);send(d,'Принимаю');
- send(d,'Собери новую таблицу',{session_id:'other'});
+ send(d,'Собери новую таблицу',{session_id:'other'});assert.equal(count(d),1);
+ send(d,'К-102. Собери новую таблицу');
  const id=status(d).package;assert.equal(count(d),2);
  send(d,'Принимаю',{session_id:'other'});unchanged(d,id,2);
 });
@@ -166,9 +173,9 @@ test('terminal action and successor creation roll back together on SQL failure',
  const d=fixture(),id=open(d);
  db(q=>q.exec("CREATE TRIGGER reject_test BEFORE INSERT ON task_history BEGIN SELECT RAISE(ABORT,'test');END"));
  const turn=randomUUID();
- try{send(d,'Принимаю. Подготовь договор',{turn_id:turn});unchanged(d,id);}
+ try{send(d,'Принимаю. К-101. Подготовь договор',{turn_id:turn});unchanged(d,id);}
  finally{db(q=>q.exec('DROP TRIGGER reject_test'))}
- send(d,'Принимаю. Подготовь договор',{turn_id:turn});
+ send(d,'Принимаю. К-101. Подготовь договор',{turn_id:turn});
  assert.equal(status(d).previous,id);assert.equal(count(d),2);
 });
 test('scope is separate for each clause and legacy untagged packages have no implicit target',()=>{
@@ -200,8 +207,19 @@ test('a previously spent role cannot be bought again by prefix or rerouting',()=
 });
 test('a recycled bare control with a new transport ID alone is not proof of intent',()=>{
  const d=fixture();open(d);send(d,'Принимаю');
- send(d,'Подготовь договор');const id=status(d).package;
+ send(d,'Подготовь договор');chooseNew(d,'owner');const id=status(d).package;
  send(d,'Принимаю',{turn_id:randomUUID()});unchanged(d,id,2);
  send(d,'Принимаю',{target_package_id:id});unchanged(d,id,2);
  send(d,'Принимаю текущий результат');assert.ok(status(d).closed);
 });
+
+// Simulate a real decision only after a metered operation requested it.
+function chooseNew(cwd,session_id,client='codex'){
+ const result=budgetHook({cwd,session_id,tool_name:'Agent',tool_input:{name:'challenge'},
+  hook_event_name:'PreToolUse',tool_use_id:randomUUID()},client);
+ const reason=result?.hookSpecificOutput?.permissionDecisionReason??'';
+ const option=reason.match(/2-[0-9a-f]{16}/u)?.[0];
+ assert.ok(option,reason);
+ const id=client==='codex'?{turn_id:randomUUID()}:{prompt_id:randomUUID()};
+ budgetHook({cwd,session_id,hook_event_name:'UserPromptSubmit',prompt:option,...id},client);
+}

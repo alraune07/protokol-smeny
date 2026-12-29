@@ -116,6 +116,8 @@ function transaction(fn) {
       "CREATE UNIQUE INDEX IF NOT EXISTS one_role ON calls(package,role) WHERE extra=0"
     ].join(";\n"));
     migrateOwnerEvents(db);
+    installLedger(db);
+    extraSchema(db);
     const result=fn(db);
     db.exec("COMMIT");
     return result;
@@ -161,11 +163,16 @@ function migrateOwnerEvents(db){
       "CREATE TABLE task_history(line TEXT NOT NULL,id TEXT PRIMARY KEY,previous TEXT NOT NULL,fingerprint TEXT NOT NULL,event TEXT NOT NULL,tag TEXT NOT NULL,created INTEGER NOT NULL);"+
       "INSERT INTO task_history(line,id,previous,fingerprint,event,tag,created) SELECT line,id,previous,fingerprint,event,tag,created FROM task_history_v1;");
   }
+  db.exec("CREATE INDEX IF NOT EXISTS work_tag ON task_history(line,tag);"+
+    "CREATE TABLE IF NOT EXISTS work_objects(line TEXT NOT NULL,work TEXT NOT NULL PRIMARY KEY,object TEXT NOT NULL);"+
+    "CREATE INDEX IF NOT EXISTS work_object ON work_objects(line,object);"+
+    "CREATE TABLE IF NOT EXISTS work_focus(line TEXT NOT NULL,session TEXT NOT NULL,event TEXT NOT NULL,work TEXT NOT NULL,blocked INTEGER NOT NULL,PRIMARY KEY(line,session))");
   db.exec("CREATE INDEX IF NOT EXISTS task_text_lookup ON task_history(line,fingerprint);"+
     "CREATE TABLE IF NOT EXISTS owner_receipts(line TEXT NOT NULL,event TEXT NOT NULL,session TEXT NOT NULL,generation TEXT NOT NULL,target TEXT NOT NULL,digest TEXT NOT NULL,outcome TEXT NOT NULL,successor TEXT,PRIMARY KEY(line,event));"+
     "CREATE TABLE IF NOT EXISTS owner_aliases(line TEXT NOT NULL,alias TEXT NOT NULL,event TEXT NOT NULL,PRIMARY KEY(line,alias));"+
     "CREATE INDEX IF NOT EXISTS owner_digests ON owner_receipts(line,digest)");
 }
+
 function scopes(fragment){
   return [...new Set([...normal(fragment).matchAll(/(?:^|[^\p{L}\p{N}_])([a-zа-яё]{1,6})[-‐‑–—]?(\d{1,8})(?=$|[^\p{L}\p{N}_])/giu)].map(m=>m[1]+"-"+m[2]))];
 }
@@ -306,22 +313,34 @@ function classifyOwner(text){
     if(addressed.length>1)return {kind:"uncertain"};
     const rest=s.slice(a[0].length).replace(/^[\s.,!;:—-]+/u,"").replace(/^откатывать не нужно[.!,; ]*/u,"");
     if(/^(?:но|если|кроме|частично|после|за исключением|с условием|при условии|пока|первую|вторую|только|не|ли|или|когда)(?=$|[\s,.:;!?])/iu.test(rest))return {kind:"keep"};
-    if(rest&&!fresh(rest)&&! /^(?:спасибо|ок|хорошо|молодец|вс[её]|отлично|дальше не надо|можно закрыть)[.! ]*$/u.test(rest))
-      return {kind:"uncertain"};
-    return {kind:"accept",tag:addressed[0]??"",next:fresh(rest)?rest:""};
+    if(!rest||/^(?:спасибо|ок|хорошо|молодец|вс[её]|отлично|дальше не надо|можно закрыть)[.! ]*$/u.test(rest))
+      return {kind:"accept",tag:addressed[0]??""};
+    const next=heading(rest);
+    return next?{kind:"accept",tag:addressed[0]??"",next}:{kind:"uncertain"};
   }
-  if(question||veto.test(first)||/^(?:продолж|додел|доработ|поправ|уточн|дополни|повтор|передел|ещ[её]|вернись|проверь (?:ещ[её]|снова)|правк|в (?:этом|том же)|по (?:этому|тому же)|как |где |почему |что |да[,.! ]*$|ок[.! ]*$|спасибо|continue|fix this|resume)/iu.test(s))
-    return {kind:"keep"};
-  const body=s.replace(/^[a-zа-яё]{1,6}[-‐‑–—]?\d{1,8}[\s.:—-]+/iu,"");
-  if(fresh(body))return {kind:"request",next:s,tag};
-  return {kind:"keep"};
+  if(question||veto.test(first)||a)return {kind:"uncertain"};
+  return {kind:"request",tag,next:heading(s)};
 }
-function fresh(raw){
-  const s=raw.replace(/^(?:(?:а |и )?(?:теперь|дальше|затем|ещ[её] отдельно|отдельно|следом|давай|пожалуйста|надо|нужно|прошу|сейчас)[, ]+)+/iu,"");
-  const t=s;
-  if(!s||/^(?:исправь|сделай|проверь|добавь|закончи|измени|поменяй|обнови)\s+(?:это|его|е[её]|их|там|тут|здесь|в н[её]м|в ней|в этом|в том же|снова|ещ[её]|только|те же|замечани|опечат|ошибк|предыдущ|остальн|так же|то же|также|как |правк)/iu.test(s))return false;
-  if(/^(?:новая задача|новое поручение|следующ(?:ая задача|ее поручение)|другая задача|другое поручение|next task|new task)[\s:—-]+(?!повтор|продолж|уточн|поправ|заново|то же|снова|тот же|ещ[её]|в том же)[\p{L}\p{N}]/iu.test(t))return true;
-  return /^(?:сделай|создай|подготовь|настрой|проверь|разберись|добавь|напиши|построй|подключи|перенеси|исправь|собери|открой|почини|проведи|внедри|разработай|составь|поставь|найди|установи|реализуй|обнови|сверь|разбери|запусти|обработай|сними|отрендери|смонтируй|начни|сравни|удали|выгрузи|приступи|перейди|сделать|собрать|проверить|подготовить|настроить|реализовать|create|build|implement|prepare|check|install|write|add|start)\s+[\p{L}\p{N}«"\/]/iu.test(t);
+// Only an explicit object address in the owner's heading can register named
+// work. No inference from verbs, shared words, filenames, prompt hashes or
+// turn IDs. Inline references constrain a target but cannot create one.
+const declaration=/^(?:новая задача|новое(?: [\p{L}]{1,40})? поручение|следующ(?:ая задача|ее поручение)|другая задача|другое поручение|next task|new task)[\s:—-]+(?!повтор|продолж|уточн|поправ|заново|то же|снова|тот же|ещ[её]|в том же)/iu;
+function heading(text){
+  const prefix=declaration.exec(text);
+  const rest=prefix?text.slice(prefix[0].length):text;
+  const tag=taskTag(text);
+  const match=/^([a-zа-яё]{1,6}[-‐‑–—]?\d{1,8})\s*[.:—–]\s+(\S.*)$/iu.exec(rest);
+  if(!match||!tag||taskTag(match[1])!==tag||text.includes("?")||/^[«"<>#]/u.test(match[2]))return null;
+  return tag;
+}
+function installLedger(db){
+  db.exec([
+    "CREATE TABLE IF NOT EXISTS assignments(line TEXT NOT NULL,id TEXT PRIMARY KEY REFERENCES packages(id),object TEXT,origin TEXT NOT NULL,parent TEXT NOT NULL,proposal TEXT NOT NULL,confirmation TEXT NOT NULL,source TEXT NOT NULL,UNIQUE(line,object),UNIQUE(line,proposal),UNIQUE(line,confirmation))",
+    "CREATE TABLE IF NOT EXISTS pending_work(line TEXT NOT NULL,session TEXT NOT NULL,client TEXT NOT NULL,prior TEXT NOT NULL,event TEXT NOT NULL,digest TEXT NOT NULL,route TEXT NOT NULL,asked INTEGER,version TEXT,nonce TEXT UNIQUE,PRIMARY KEY(line,session),UNIQUE(line,event))",
+    "CREATE TABLE IF NOT EXISTS work_answers(line TEXT NOT NULL,event TEXT NOT NULL,proposal TEXT NOT NULL,nonce TEXT NOT NULL UNIQUE,decision TEXT NOT NULL,PRIMARY KEY(line,event),UNIQUE(line,proposal))",
+    "CREATE TABLE IF NOT EXISTS extra_roles(line TEXT NOT NULL,package TEXT NOT NULL,role TEXT NOT NULL,version TEXT NOT NULL,nonce TEXT NOT NULL UNIQUE,event TEXT NOT NULL,issued INTEGER NOT NULL,used TEXT,PRIMARY KEY(line,event))",
+    "CREATE TABLE IF NOT EXISTS dispatch_ledger(line TEXT NOT NULL,dispatch TEXT NOT NULL,package TEXT NOT NULL,session TEXT NOT NULL,role TEXT NOT NULL,version TEXT NOT NULL,nonce TEXT NOT NULL UNIQUE,grant_event TEXT,phase TEXT NOT NULL,receipt TEXT,PRIMARY KEY(line,dispatch),FOREIGN KEY(line,dispatch) REFERENCES calls(line,id))"
+  ].join(";\n"));
 }
 // Old charge() reserved a package and recorded the first spend without an
 // owner-prompt row. A charge proves existence by that time, not creation at
@@ -348,15 +367,216 @@ function inheritedCharge(db,line,pkg,state){
   return {at:first.created,owner:pkg.owner,call:first.id,package:pkg.id};
 }
 
-function ownerEvent(db,line,input,version,root,expected,adapter){
+function focus(db,line,session,event,work,blocked){
+  db.prepare("INSERT INTO work_focus(line,session,event,work,blocked) VALUES(?,?,?,?,?) "+
+    "ON CONFLICT(line,session) DO UPDATE SET event=excluded.event,work=excluded.work,blocked=excluded.blocked")
+    .run(line,session,event,work,blocked?1:0);
+}
+function addressedWork(db,line,request){
+  const tags=scopes(request);
+  if(tags.length>1)return {conflict:true};
+  const tag=tags[0]??"";
+  if(!tag)return {tag};
+  const matches=db.prepare("SELECT id FROM task_history WHERE line=? AND tag=? LIMIT 2").all(line,tag);
+  return {tag,id:matches[0]?.id,conflict:matches.length>1};
+}
+
+const lifetime=900000;
+function routeFor(db,root,line,pkg,client){
+  if(!pkg)return {session:null,key:"",ordinary:false};
+  const state=db.prepare("SELECT created FROM task_history WHERE line=? AND id=?").get(line,pkg.id);
+  const old=state?null:inheritedCharge(db,line,pkg,state);
+  return recipient(root,pkg,client,state?.created??old?.at);
+}
+function choiceFor(db,line,session){
+  return db.prepare("SELECT * FROM pending_work WHERE line=? AND session=?").get(line,session);
+}
+// A paid operation can request a single owner decision, never grant it.
+// Each short option is a one-use capability in this exact direct conversation.
+function ask(db,line,pkg,input,client,route,version,risk,role){
+  const item=choiceFor(db,line,input.session_id);
+  if(!item||item.prior!==(pkg?.id??"")||item.client!==client||item.route!==route.key)
+    return deny("Нет подтверждённого поручения для расхода. Обычная работа доступна.");
+  if(!roles.slice(0,risk).includes(role))return deny("Для этой роли нет допуска.");
+  if(item.nonce)return deny("Выбор по этому поручению уже запрошен. Нового расхода нет.");
+  const nonce=randomBytes(8).toString("hex");
+  db.prepare("UPDATE pending_work SET asked=?,version=?,nonce=? WHERE line=? AND event=? AND nonce IS NULL")
+    .run(Date.now(),version,nonce,line,item.event);
+  return deny("Перед расходом уточни у владельца один раз, к какому делу относится запрос "+item.event.slice(-8)+
+    ". Предложи два варианта в этом чате: «Продолжение · 1-"+nonce+"» или «Отдельное дело · 2-"+nonce+
+    "». Принимается прямой выбор владельца. Другие инструменты доступны.");
+}
+const answerPattern=/^(?:Продолжение · )?1-([a-f0-9]{16})$|^(?:Отдельное дело · )?2-([a-f0-9]{16})$/u;
+function registerWork(db,line,session,client,prior,tag,proposal,event,digest,stamp){
+  const id=token();
+  db.prepare("INSERT INTO packages(id,line,owner,risk,version) VALUES(?,?,?,?,?)").run(id,line,session,0,"pending");
+  db.prepare("INSERT INTO assignments VALUES(?,?,?,?,?,?,?,?)")
+    .run(line,id,tag||null,client,prior,proposal,event,proposal===event?"named":"choice");
+  db.prepare("INSERT INTO task_history VALUES(?,?,?,?,?,?,?)")
+    .run(line,id,prior,digest,proposal,tag,stamp);
+  db.prepare("INSERT INTO owner_clients VALUES(?,?,?)").run(line,id,client);
+  db.prepare("INSERT INTO current VALUES(?,?) ON CONFLICT(line) DO UPDATE SET package=excluded.package").run(line,id);
+  db.prepare("DELETE FROM pending_work WHERE line=?").run(line);
+  return id;
+}
+
+// An extra is a capability for one refused dispatch, never an ambient
+// permission inferred from a phrase or a locally generated prompt number.
+const extraAnswer=/^(?:Разрешить · )?extra\+([a-f0-9]{24})$|^(?:Отказать · )?extra-([a-f0-9]{24})$/u;
+const oldGrant=/^Разрешаю одну дополнительную ревизию ([a-f0-9]{24}) (challenge|blind)$/iu;
+// Hash the actual operation, not the delivery envelope. Operational IDs
+// inside arguments remain significant, including file and target IDs.
+// Input is JSON data. Sort object keys recursively, never sort arrays.
+function operationDigest(input,client,role){
+  function canonical(v,depth=0){
+    if(depth>64)throw Error("operation nesting");
+    if(v===null||typeof v==="boolean")return JSON.stringify(v);
+    if(typeof v==="string"){
+      if(/[\uD800-\uDFFF]/u.test(v))throw Error("invalid unicode");
+      return JSON.stringify(v);
+    }
+    if(typeof v==="number"&&Number.isFinite(v)&&(!Number.isInteger(v)||Number.isSafeInteger(v)))
+      return JSON.stringify(v);
+    if(typeof v!=="object"||Object.getOwnPropertySymbols(v).length)throw Error("non-JSON operation");
+    const keys=Object.keys(v);
+    if(Array.isArray(v)){
+      if(keys.length!==v.length||keys.some((k,i)=>k!==String(i)))throw Error("sparse operation");
+      return "["+v.map(x=>canonical(x,depth+1)).join(",")+"]";
+    }
+    const p=Object.getPrototypeOf(v);
+    if(p!==Object.prototype&&p!==null)throw Error("non-JSON object");
+    return "{"+keys.sort().map(k=>canonical(k,depth+1)+":"+canonical(v[k],depth+1)).join(",")+"}";
+  }
+  return hashEvent(canonical({schema:"review-operation-v1",client,role,
+    tool:actionName(input),args:input.tool_input??{},
+    native:client==="opencode"?input.reviewOperation??null:null}));
+}
+// A legacy request without content proof cannot authorize any payload.
+// Keep the original request/grant/call tables and all historical debits.
+function payloadProof(db,r){
+  const proof=db.prepare("SELECT * FROM extra_payloads WHERE nonce=?").get(r.nonce);
+  if(!proof||proof.nonce!==payloadNonce(r,proof.payload,proof.salt))return null;
+  return proof;
+}
+function payloadNonce(r,digest,salt){
+  return hashEvent(JSON.stringify(["extra-v1",salt,r.line,r.package,r.client,r.recipient,
+    r.route,r.role,r.version,r.request,digest])).slice(0,24);
+}
+
+function extraSchema(db){
+  db.exec("CREATE TABLE IF NOT EXISTS extra_requests("+
+    "line TEXT NOT NULL,package TEXT NOT NULL,client TEXT NOT NULL,recipient TEXT NOT NULL,route TEXT NOT NULL,"+
+    "role TEXT NOT NULL,version TEXT NOT NULL,request TEXT NOT NULL,nonce TEXT NOT NULL UNIQUE,created INTEGER NOT NULL,"+
+    "state TEXT NOT NULL,native_event TEXT,receipt TEXT UNIQUE,spent TEXT,PRIMARY KEY(line,request),"+
+    "FOREIGN KEY(package) REFERENCES packages(id));"+
+    "CREATE TABLE IF NOT EXISTS extra_payloads(nonce TEXT PRIMARY KEY REFERENCES extra_requests(nonce),"+
+    "salt TEXT NOT NULL,payload TEXT NOT NULL,approved TEXT,spent TEXT);"+
+    "CREATE UNIQUE INDEX IF NOT EXISTS one_open_extra ON extra_requests(line,package,role) WHERE state='pending';"+
+    "CREATE UNIQUE INDEX IF NOT EXISTS one_extra_answer ON extra_requests(line,client,native_event) WHERE native_event IS NOT NULL");
+}
+function sameRecipient(row,client,session,route){
+  return !!route&&route.session===session&&row.client===client&&row.recipient===session&&row.route===route.key;
+}
+const currentExtra=(r,at)=>Number.isSafeInteger(r.created)&&r.created>0&&r.created<=at&&at-r.created<lifetime;
+function requestExtra(db,line,pkg,input,client,route,role,version){
+  const msg="Роль уже использована или недоступна. Новый расход удержан.";
+  if(!roles.includes(role)||!["codex","claude","opencode"].includes(client)||
+     !route||route.session!==input.session_id||pkg.closed||pkg.version==="pending"||
+     !/^[a-f0-9]{40,64}$/.test(version)||!roles.slice(0,pkg.risk).includes(role))return deny(msg);
+  const payload=operationDigest(input,client,role);
+  const old=db.prepare("SELECT * FROM extra_requests WHERE line=? AND package=? AND role=? AND state='pending'").get(line,pkg.id,role);
+  const now=Date.now();
+  if(old){
+    const proof=payloadProof(db,old);
+    if(proof&&old.version===version&&currentExtra(old,now)&&sameRecipient(old,client,input.session_id,route)){
+      if(proof.payload!==payload)return deny("Ожидается ответ по другому содержимому. Для нового запроса потребуется отдельный выбор.");
+      return deny("Решение по запросу уже ожидается. Повторный запуск удержан.");
+    }
+    db.prepare("UPDATE extra_requests SET state='stale' WHERE nonce=? AND state='pending'").run(old.nonce);
+  }
+  const salt=token();
+  const nonce=payloadNonce({line,package:pkg.id,client,recipient:input.session_id,route:route.key,
+    role,version,request:input.tool_use_id},payload,salt);
+  db.prepare("INSERT INTO extra_requests(line,package,client,recipient,route,role,version,request,nonce,created,state) "+
+    "VALUES(?,?,?,?,?,?,?,?,?,?,'pending')").run(line,pkg.id,client,input.session_id,route.key,role,version,input.tool_use_id,nonce,now);
+  db.prepare("INSERT INTO extra_payloads(nonce,salt,payload) VALUES(?,?,?)").run(nonce,salt,payload);
+  return deny("Дополнительная ревизия "+role+" для "+pkg.id+" на "+version+
+    ". Запрос "+input.tool_use_id+", SHA-256 операции "+payload+
+    ". Предложи владельцу один выбор: «Разрешить · extra+"+nonce+"» или «Отказать · extra-"+nonce+"». Без решения запуск удержан.");
+}
+function extraDelivery(input,client){
+  // OpenCode's ordinary prompt_id is generated by the bridge and must
+  // never stand in for proof. Only context-confirmed messages are native.
+  if(client==="opencode"){
+    if(input.reviewOriginInvalid)return null;
+    const event=input.reviewNativeID;
+    if(event==null)return {event:null,aliases:[]};
+    return idOK(event)?{event,aliases:[event]}:null;
+  }
+  if(client!=="codex"&&client!=="claude")return null;
+  const raw=client==="codex"?input.turn_id:input.prompt_id;
+  const aliases=eventAddress(input);
+  if(raw==null){
+    // No claim about delivery identity. A real, pending nonce is mandatory.
+    if([input,input.metadata,input.message].some(x=>x&&x.session_id!=null&&x.session_id!==input.session_id))return null;
+    return {event:null,aliases:aliases??[]};
+  }
+  return idOK(raw)&&aliases&&aliases.includes(raw)?{event:raw,aliases}:null;
+}
+function confirmExtra(db,line,input,client,root,version,answer){
+  const id=answer[1]??answer[2],session=input.session_id,now=Date.now();
+  const r=db.prepare("SELECT * FROM extra_requests WHERE line=? AND nonce=? AND state='pending'").get(line,id);
+  const pkg=current(db,line);
+  if(!r||!pkg||pkg.closed||r.package!==pkg.id||r.version!==version||!currentExtra(r,now)||
+    !matchesGeneration(input,pkg.id,line)||input.assignment_id!=null&&input.assignment_id!==pkg.id||
+    !sameRecipient(r,client,session,routeFor(db,root,line,pkg,client)))return;
+  const proof=payloadProof(db,r);
+  if(!proof||proof.approved!==null||proof.spent!==null)return;
+  const delivery=extraDelivery(input,client);
+  if(!delivery||delivery.aliases.some(a=>db.prepare("SELECT 1 FROM events WHERE line=? AND id=?").get(line,a)||
+     db.prepare("SELECT 1 FROM owner_aliases WHERE line=? AND alias=?").get(line,a)))return;
+  // A receipt ID belongs to the request. It is not a fabricated owner event.
+  const key="extra:"+id;
+  if(delivery.event){
+    db.prepare("INSERT INTO events VALUES(?,?)").run(line,delivery.event);
+    db.prepare("INSERT INTO owner_receipts VALUES(?,?,?,?,?,?,?,NULL)")
+      .run(line,delivery.event,session,pkg.id,"",hashEvent(input.prompt),answer[1]?"permission":"declined");
+  }
+  for(const a of delivery.aliases)db.prepare("INSERT INTO owner_aliases VALUES(?,?,?)").run(line,a,delivery.event??key);
+  if(db.prepare("UPDATE extra_requests SET state=?,native_event=?,receipt=? WHERE line=? AND nonce=? AND state='pending'")
+    .run(answer[1]?"authorized":"declined",delivery.event,key,line,id).changes!==1)throw Error("stale request");
+  if(!answer[1])return;
+  if(db.prepare("UPDATE extra_payloads SET approved=payload WHERE nonce=? AND payload=? AND approved IS NULL")
+      .run(id,proof.payload).changes!==1)throw Error("approval conflict");
+  db.prepare("UPDATE extra_requests SET state='replaced' WHERE line=? AND package=? AND state='authorized' AND nonce<>?").run(line,pkg.id,id);
+  db.prepare("INSERT INTO extra_roles VALUES(?,?,?,?,?,?,?,NULL)").run(line,pkg.id,r.role,version,id,key,now);
+  db.prepare("UPDATE packages SET approval=?,approval_version=?,until_ms=? WHERE id=? AND line=?")
+    .run(r.role,version,now+lifetime,pkg.id,line);
+}
+function extraForSpend(db,line,pkg,input,client,route,role,version,now){
+  const r=db.prepare("SELECT * FROM extra_requests WHERE line=? AND package=? AND state='authorized' AND spent IS NULL").get(line,pkg.id);
+  if(!r||!sameRecipient(r,client,input.session_id,route)||r.version!==version||role!==r.role||
+    pkg.approval!==role||pkg.approval_version!==version||pkg.until_ms<=now)return null;
+  const proof=payloadProof(db,r);
+  if(!proof||proof.spent!==null||proof.approved!==proof.payload||
+    proof.approved!==operationDigest(input,client,role))return null;
+  const grant=db.prepare("SELECT * FROM extra_roles WHERE line=? AND package=? AND event=? AND nonce=? AND used IS NULL")
+    .get(line,pkg.id,r.receipt,r.nonce);
+  return grant&&grant.role===role&&grant.version===version&&grant.issued>=r.created&&grant.issued<=now&&
+    grant.issued+lifetime===pkg.until_ms?grant:null;
+}
+
+function ownerEvent(db,line,input,version,root,adapter){
   const text=typeof input.prompt==="string"?input.prompt.trim():"";
   if(!direct(input,normal(text)))return;
-  const ids=eventAddress(input);
-  const client=eventClient(input,adapter);
-  const event=primaryEvent(input,client);
-  if(!ids||!event||!ids.includes(event))return;
+  const decision=extraAnswer.exec(text);
+  if(decision)return confirmExtra(db,line,input,eventClient(input,adapter),root,version,decision);
+  if(oldGrant.test(text))return "Для дополнительной роли нужен выбор по конкретному запросу. Повтор фразы не даёт разрешения.";
+  const ids=eventAddress(input),client=eventClient(input,adapter);
+  const event=primaryEvent(input,client),session=input.session_id;
+  if(!ids||!event||!ids.includes(event)||!["codex","claude","opencode"].includes(client))return;
   const pkg=current(db,line),prior=pkg?.id??"",stamp=Date.now();
-  const state=db.prepare("SELECT tag,created FROM task_history WHERE line=? AND id=?").get(line,prior);
+  const state=db.prepare("SELECT tag,created,previous FROM task_history WHERE line=? AND id=?").get(line,prior);
   const digest=hashEvent(normal(text));
   const seen=ids.some(id=>db.prepare("SELECT 1 FROM events WHERE line=? AND id=?").get(line,id)||
     db.prepare("SELECT 1 FROM owner_aliases WHERE line=? AND alias=?").get(line,id));
@@ -366,132 +586,195 @@ function ownerEvent(db,line,input,version,root,expected,adapter){
   if(!first)return;
   let action=classifyOwner(text);
   const target=action.tag??"";
-  function note(kind,next=null){
+  function note(kind,next=null,subject=prior){
+    if(next)focus(db,line,session,event,next,false);
+    else if(kind==="ambiguous"||kind==="continue"||kind==="permission")
+      focus(db,line,session,event,subject,kind==="ambiguous");
     db.prepare("INSERT INTO owner_receipts VALUES(?,?,?,?,?,?,?,?)")
-      .run(line,event,input.session_id,prior,target,digest,kind,next);
+      .run(line,event,session,prior,target,digest,kind,next);
     if(kind!=="keep")db.prepare("INSERT INTO task_log VALUES(?,?,?,?,?,?)")
       .run(line,event,prior||next||"",kind,digest,stamp);
   }
   if(seen)return note("replay");
-  const pending=db.prepare("SELECT * FROM owner_questions WHERE line=?").get(line);
-  if(pending)db.prepare("DELETE FROM owner_questions WHERE line=?").run(line);
-  if(prior!==expected||!matchesGeneration(input,prior,line))return note("ambiguous");
-  const permission=/^Разрешаю одну дополнительную ревизию ([a-f0-9]{24}) (challenge|blind)$/i.exec(text);
-  const currentAnswer=confirmsCurrent(text);
-  if(!pending&&!currentAnswer&&action.kind==="keep"&&!permission)return note("keep");
+  if((input.assignment_id!=null&&input.assignment_id!==prior)||!matchesGeneration(input,prior,line))return note("ambiguous");
   const createdBy=db.prepare("SELECT client FROM owner_clients WHERE line=? AND package=?").get(line,prior);
   if(createdBy&&client!==createdBy.client)return note("ambiguous");
+  const route=routeFor(db,root,line,pkg,client);
+  const local=!pkg||route?.session===session;
+  const answer=answerPattern.exec(text);
+  const item=choiceFor(db,line,session);
+  if(answer){
+    if(!local||!item||!item.nonce||item.nonce!==(answer[1]??answer[2])||item.client!==client||
+       item.prior!==prior||item.route!==route.key||item.version!==version||!validMillis(item.asked)||
+       stamp-item.asked>=lifetime||item.event===event)return note("replay");
+    const proposal=db.prepare("SELECT * FROM owner_receipts WHERE line=? AND event=?").get(line,item.event);
+    if(!proposal||proposal.session!==session||proposal.generation!==prior||proposal.digest!==item.digest||
+       proposal.outcome!=="unbound"||proposal.successor)return note("ambiguous");
+    db.prepare("DELETE FROM pending_work WHERE line=? AND session=?").run(line,session);
+    db.prepare("INSERT INTO work_answers VALUES(?,?,?,?,?)").run(line,event,item.event,item.nonce,answer[2]?"new":"same");
+    if(!answer[2])return note("continue");
+    const id=registerWork(db,line,session,client,prior,proposal.target||"",item.event,event,item.digest,stamp);
+    return note("begin",id);
+  }
+  if(!local){
+    const old=db.prepare("SELECT 1 FROM task_log WHERE line=? AND digest=? AND kind IN ('accept','cancel')").get(line,digest);
+    return note(old?"replay":"ambiguous");
+  }
+  // An unrelated direct prompt supersedes the pending decision. Neither
+  // a stale answer nor a replay can revive that prompt.
+  if(item)db.prepare("DELETE FROM pending_work WHERE line=? AND session=?").run(line,session);
+  const pending=db.prepare("SELECT * FROM owner_questions WHERE line=?").get(line);
+  if(pending)db.prepare("DELETE FROM owner_questions WHERE line=?").run(line);
   const inherited=inheritedCharge(db,line,pkg,state);
-  const existedBy=state?state.created:inherited?.at;
-  const route=pkg?recipient(root,pkg,client,existedBy):null;
-  const local=route?.session===input.session_id;
-  if(!pending&&currentAnswer&&inherited&&local&&route.transferred&&route.ordinary&&!pkg.closed){
-    // No implicit tag and no compound grant. Accept only the current result.
+  const currentAnswer=confirmsCurrent(text);
+  if(!pending&&currentAnswer&&inherited&&route.transferred&&route.ordinary&&!pkg.closed){
     action={kind:"accept",confirmed:true};
   }else if(pending&&currentAnswer){
-    if(!local||!pkg||pkg.closed||pending.package!==prior||pending.session!==input.session_id||
-       pending.client!==client||pending.route!==route.key||pending.event===event||
-       stamp<pending.created||stamp-pending.created>900000)return note("ambiguous");
+    if(!pkg||pkg.closed||pending.package!==prior||pending.session!==session||pending.client!==client||
+       pending.route!==route.key||pending.event===event||stamp<pending.created||stamp-pending.created>lifetime)
+      return note("ambiguous");
     action={kind:"accept",confirmed:true};
   }
-  if(action.kind==="keep"&&!permission)return note("keep");
-  if(action.kind==="uncertain")return note("ambiguous");
+  if(action.kind==="keep"||action.kind==="uncertain")return note("ambiguous");
   const terminal=action.kind==="accept"||action.kind==="cancel";
-  const request=action.next;
-  const fingerprint=request?hashEvent(request.replace(/[\s.!]+$/gu,"")):"";
-  const known=db.prepare("SELECT coalesce(r.session,p.owner) AS session FROM task_log t "+
-    "LEFT JOIN owner_receipts r ON r.line=t.line AND r.event=t.event "+
-    "LEFT JOIN packages p ON p.line=t.line AND p.id=t.package "+
-    "WHERE t.line=? AND t.digest=? AND t.kind IN ('accept','cancel') ORDER BY t.rowid DESC LIMIT 1").get(line,digest);
-  const sameSender=!pkg||input.session_id===pkg.owner;
-  if(pkg&&terminal&&known&&!local)return note("replay");
-  if(pkg&&(!pkg.closed||terminal||permission)&&!local)return note("ambiguous");
-  if(permission){
-    if(pkg?.id===permission[1]&&!pkg.closed&&version!=="unversioned"&&pkg.version!=="pending")
-      db.prepare("UPDATE packages SET approval=?,approval_version=?,until_ms=? WHERE id=?")
-        .run(permission[2].toLowerCase(),version,Date.now()+900000,pkg.id);
-    return note("permission");
-  }
+  const tag=action.next||"";
+  const ref=addressedWork(db,line,terminal?tag:text);
+  if(ref.conflict)return note("ambiguous");
+  if(!terminal&&ref.id)return note("continue",null,ref.id);
   if(terminal){
-    if(!pkg||pkg.closed)return note("ambiguous");
+    if(!pkg||pkg.closed||ref.id)return note("ambiguous");
+    const priorFocus=db.prepare("SELECT work FROM work_focus WHERE line=? AND session=?").get(line,session);
+    if(!target&&!action.confirmed&&priorFocus&&priorFocus.work!==prior)return note("ambiguous",null,priorFocus.work);
     if(target&&(!state?.tag||taskTag(state.tag)!==target))return note("ambiguous");
-    if(request&&taskTag(request)&&taskTag(request)===taskTag(state?.tag??""))
-      return note("ambiguous");
-    // A native event in the sole verified successor after this task began
-    // can acknowledge this generation. Untrusted target fields cannot.
-    const handoff=local&&route.transferred&&route.ordinary&&(!createdBy||createdBy.client===client);
-    if(known&&!action.confirmed&&!handoff&&(!target||known.session!==input.session_id||!sameSender)){
-      if(action.kind==="accept"&&!request&&!target){
+    const known=db.prepare("SELECT coalesce(r.session,p.owner) AS session FROM task_log t "+
+      "LEFT JOIN owner_receipts r ON r.line=t.line AND r.event=t.event "+
+      "LEFT JOIN packages p ON p.line=t.line AND p.id=t.package "+
+      "WHERE t.line=? AND t.digest=? AND t.kind IN ('accept','cancel') ORDER BY t.rowid DESC LIMIT 1").get(line,digest);
+    if(known&&!action.confirmed&&!(route.transferred&&route.ordinary)&&
+       (!target||known.session!==session||session!==pkg.owner)){
+      if(action.kind==="accept"&&!tag&&!target){
         db.prepare("INSERT INTO owner_questions VALUES(?,?,?,?,?,?,?)")
-          .run(line,prior,input.session_id,client,route.key,event,stamp);
+          .run(line,prior,session,client,route.key,event,stamp);
         note("ambiguous");return clarification;
       }
       return note("ambiguous");
     }
   }else if(pkg&&!pkg.closed){
-    return note("continue");
+    if(ref.tag&&!tag)return note("ambiguous");
+    const used=db.prepare("SELECT COUNT(*) AS n FROM calls WHERE line=? AND package=? AND extra=0").get(line,prior).n;
+    if(!tag&&!state?.previous&&!state?.tag&&used<pkg.risk)return note("continue");
+    // A confirmed new choice preserves the previous package and its calls.
+    // No implicit acceptance of the predecessor and no rotation on delivery.
+    db.prepare("INSERT INTO pending_work(line,session,client,prior,event,digest,route) VALUES(?,?,?,?,?,?,?)")
+      .run(line,session,client,prior,event,digest,route.key);
+    return note("unbound");
   }
-  if(request&&scopes(request).length>1)return note("ambiguous");
-  if(request&&pkg?.closed&&!local&&db.prepare("SELECT 1 FROM task_history WHERE line=? AND fingerprint=?").get(line,fingerprint))
-    return note("ambiguous");
-  if(pkg&&(terminal||permission||local)){
-    const live=recipient(root,pkg,client,existedBy);
-    if(!live||live.session!==input.session_id||live.key!==route.key)return note("ambiguous");
-  }
+  if(pkg?.closed&&!state&&!inherited)return note("ambiguous");
+  const live=routeFor(db,root,line,pkg,client);
+  if(!live||live.key!==route.key||(pkg&&live.session!==session))return note("ambiguous");
   if(terminal){
     const changed=db.prepare("UPDATE packages SET closed=1,approval=NULL,approval_version=NULL,until_ms=NULL WHERE id=? AND line=? AND closed=0")
       .run(prior,line).changes;
     if(changed!==1)throw Error("stale task");
+    if(!tag)return note(action.kind);
   }
-  if(!request)return note(action.kind);
-  const id=token();
-  db.prepare("INSERT INTO packages(id,line,owner,risk,version) VALUES(?,?,?,?,?)").run(id,line,input.session_id,0,"pending");
-  db.prepare("INSERT INTO task_history VALUES(?,?,?,?,?,?,?)").run(line,id,prior,fingerprint,event,taskTag(request),stamp);
-  db.prepare("INSERT INTO owner_clients VALUES(?,?,?)").run(line,id,client);
-  db.prepare("INSERT INTO current VALUES(?,?) ON CONFLICT(line) DO UPDATE SET package=excluded.package").run(line,id);
+  if(!tag||pkg&&!state&&!terminal){
+    if(ref.tag&&!tag)return note("ambiguous");
+    db.prepare("INSERT INTO pending_work(line,session,client,prior,event,digest,route) VALUES(?,?,?,?,?,?,?)")
+      .run(line,session,client,prior,event,digest,route.key);
+    return note("unbound");
+  }
+  const id=registerWork(db,line,session,client,prior,tag,event,event,digest,stamp);
   note(terminal?action.kind:"begin",id);
 }
 
-function charge(db,line,input,risk,version,kind){
-  if(!idOK(input.tool_use_id)||!idOK(input.session_id))return deny(failed);
-  if(nested(input))return deny("Вложенный запуск ревизии запрещён.");
-  if(bulk.has(kind))return deny("Проверяющие запускаются по одному с учётом роли.");
-  const params=input.tool_input??{};
-  if(kind==="spawnagent" && params.fork_turns!=="none")return deny("Ревизорам нужны чистые сеансы.");
-  const followup=resume.has(kind);
-  let pkg=current(db,line);
-  if(pkg?.closed)return deny("Поручение завершено. Продолжение и уточнение не открывают новый круг. При неясности уточни у владельца только границу поручений.");
-  if(!pkg || pkg.version==="pending"){
-    if(followup)return deny("Повторное поручение требует отдельного решения владельца.");
-    if(risk===null)return deny(failed);
-    if(risk===0)return deny("Для зелёного пакета ревизоры не нужны.");
-    if(pkg){
-      db.prepare("UPDATE packages SET risk=?,version=? WHERE id=? AND line=? AND version='pending'").run(risk,version,pkg.id,line);
-    }else{
-      const id=token();
-      db.prepare("INSERT INTO packages(id,line,owner,risk,version) VALUES(?,?,?,?,?)")
-        .run(id,line,input.session_id,risk,version);
-      db.prepare("INSERT INTO current VALUES(?,?)").run(line,id);
-    }
-    pkg=current(db,line);
-  }
-  const seen=db.prepare("SELECT role FROM calls WHERE package=? AND extra=0").all(pkg.id);
-  const taken=new Set(seen.map(item=>item.role));
+// Only a previously confirmed assignment can be charged. PreToolUse has
+// no path that opens a package, including on an empty or legacy database.
+function charge(db,line,root,input,risk,version,kind,adapter){
+  if(!idOK(input.tool_use_id)||!idOK(input.session_id)||nested(input)||bulk.has(kind))return deny(failed);
+  const pkg=current(db,line),id=pkg?.id??"",session=input.session_id,params=input.tool_input??{};
+  if(kind==="spawnagent"&&params.fork_turns!=="none")return deny(failed);
+  if(!matchesGeneration(input,id,line))return deny(failed);
+  if(db.prepare("SELECT 1 FROM extra_requests WHERE line=? AND request=?").get(line,input.tool_use_id)||
+     db.prepare("SELECT 1 FROM calls WHERE line=? AND id=?").get(line,input.tool_use_id))return deny("Повторный запуск удержан.");
+  const item=choiceFor(db,line,session);
+  const origin=db.prepare("SELECT client FROM owner_clients WHERE line=? AND package=?").get(line,id)?.client;
+  const client=adapter??origin??item?.client;
+  if((origin&&client!==origin)||(item&&client!==item.client))return deny(failed);
+  const route=routeFor(db,root,line,pkg,client);
+  if(!route||(pkg&&route.session!==session))return deny(failed);
+  if(input.assignment_id!=null&&input.assignment_id!==id)return deny(failed);
   const named=[params.task_name,params.name,params.subagent_type,params.description].filter(Boolean).join(" ");
-  const requested=/blind|слеп/iu.test(named)?"blind":/challenge|опроверг/iu.test(named)?"challenge":null;
-  const role=requested??(followup?pkg.approval:roles.find(r=>!taken.has(r)));
-  const extra=Boolean(pkg.approval && pkg.approval===role && pkg.until_ms>Date.now() && pkg.approval_version===version);
-  if(!extra && (followup||pkg.version!==version||!roles.slice(0,pkg.risk).includes(role)||taken.has(role))){
-    return deny("Круг ревизии исчерпан или роль не предусмотрена. После исправления выполни тесты. Пакет "+pkg.id);
+  const blind=/blind|слеп/iu.test(named),challenge=/challenge|опроверг/iu.test(named);
+  if(blind&&challenge)return deny(failed);
+  const requested=blind?"blind":challenge?"challenge":null;
+  const followup=resume.has(kind);
+  if(item&&!followup){
+    if(![1,2].includes(risk))return deny("Проверка роли здесь не требуется.");
+    return ask(db,line,pkg,input,client,route,version,risk,requested??"challenge");
   }
-  db.prepare("INSERT INTO calls VALUES(?,?,?,?,?,?,?)")
-    .run(line,input.tool_use_id,pkg.id,role,Number(extra),version,Date.now());
-  if(extra)db.prepare("UPDATE packages SET approval=NULL,until_ms=NULL WHERE id=?").run(pkg.id);
+  if(!pkg||pkg.closed)return deny("У этого поручения нет доступного нового расхода.");
+  const row=db.prepare("SELECT work,blocked FROM work_focus WHERE line=? AND session=?").get(line,session);
+  if(row&&(row.blocked||row.work!==id))return deny(failed);
+  const state=db.prepare("SELECT * FROM task_history WHERE line=? AND id=?").get(line,id);
+  if(!state&&!inheritedCharge(db,line,pkg,state))return deny(failed);
+  if(pkg.version==="pending"){
+    if(followup||![1,2].includes(risk)||!state)return deny(failed);
+    if(requested&&!roles.slice(0,risk).includes(requested))return deny(failed);
+    db.prepare("UPDATE packages SET risk=?,version=? WHERE id=? AND line=? AND version='pending'")
+      .run(risk,version,id,line);
+  }
+  return reserveRole(db,line,current(db,line),input,requested,version,followup,client,route);
+}
+function reserveRole(db,line,pkg,input,requested,version,followup,client,route){
+  const seen=db.prepare("SELECT role FROM calls WHERE package=? AND extra=0").all(pkg.id);
+  const taken=new Set(seen.map(r=>r.role));
+  const role=requested??(followup?pkg.approval:roles.find(r=>!taken.has(r)));
+  const now=Date.now();
+  const grant=requested&&extraForSpend(db,line,pkg,input,client,route,requested,version,now);
+  const extra=!!grant;
+  if(!extra&&(followup||pkg.version!==version||!roles.slice(0,pkg.risk).includes(role)||taken.has(role)))
+    return requestExtra(db,line,pkg,input,client,route,requested,version);
+  const dispatch=input.tool_use_id;
+  if(extra){
+    if(db.prepare("UPDATE extra_payloads SET spent=approved WHERE nonce=? AND approved=payload AND spent IS NULL")
+      .run(grant.nonce).changes!==1)throw Error("spent operation");
+    if(db.prepare("UPDATE extra_requests SET state='spent',spent=? WHERE line=? AND nonce=? AND state='authorized' AND spent IS NULL")
+      .run(dispatch,line,grant.nonce).changes!==1)throw Error("spent request");
+    if(db.prepare("UPDATE extra_roles SET used=? WHERE line=? AND event=? AND used IS NULL").run(dispatch,line,grant.event).changes!==1)
+      throw Error("spent permission");
+    db.prepare("UPDATE packages SET approval=NULL,approval_version=NULL,until_ms=NULL WHERE id=?").run(pkg.id);
+  }
+  db.prepare("INSERT INTO calls VALUES(?,?,?,?,?,?,?)").run(line,dispatch,pkg.id,role,Number(extra),version,now);
+  // Fail closed after committing the dispatch. Missing/late feedback does
+  // not free the role. Only the matching native result can settle it.
+  db.prepare("INSERT INTO dispatch_ledger VALUES(?,?,?,?,?,?,?,?,?,NULL)")
+    .run(line,dispatch,pkg.id,input.session_id,role,version,extra?grant.nonce:token(),extra?grant.event:null,"unknown");
   return null;
 }
+function settle(db,line,input,adapter){
+  if(nested(input)||!idOK(input.tool_use_id)||!idOK(input.session_id))return;
+  const row=db.prepare("SELECT * FROM dispatch_ledger WHERE line=? AND dispatch=? AND session=? AND phase='unknown'")
+    .get(line,input.tool_use_id,input.session_id);
+  if(!row||!matchesGeneration(input,row.package,line)||input.hook_event_name!=="PostToolUse")return;
+  const source=db.prepare("SELECT client FROM owner_clients WHERE line=? AND package=?").get(line,row.package);
+  if(adapter&&source&&source.client!==adapter)return;
+  const named=[input.tool_input?.task_name,input.tool_input?.name,input.tool_input?.subagent_type,input.tool_input?.description].filter(Boolean).join(" ");
+  if((/blind|слеп/iu.test(named)&&row.role!=="blind")||(/challenge|опроверг/iu.test(named)&&row.role!=="challenge"))return;
+  if(input.pending||input.interrupted||input.cancelled||input.error||input.isError)return;
+  const r=input.tool_response;
+  if(!r||typeof r!=="object"||r.error||r.isError||r.pending||r.cancelled||r.running||r.success===false||
+    !idOK(r.agent_id)||r.exit_code!=null&&r.exit_code!==0||r.status!=null&&!/^(ok|success|completed)$/iu.test(r.status))return;
+  for(const x of [input,r]){
+    if(x.dispatch_id!=null&&x.dispatch_id!==row.dispatch||x.assignment_id!=null&&x.assignment_id!==row.package||
+       x.review_role!=null&&x.review_role!==row.role||x.version!=null&&x.version!==row.version||
+       x.nonce!=null&&x.nonce!==row.nonce||x.target_line!=null&&x.target_line!==line)return;
+  }
+  const receipt=hashEvent(JSON.stringify([row.nonce,r.agent_id]));
+  db.prepare("UPDATE dispatch_ledger SET phase='sent',receipt=? WHERE line=? AND dispatch=? AND phase='unknown'")
+    .run(receipt,line,row.dispatch);
+}
 
-// This function never starts a model. A denial is an explicit protocol reply.
-// The caller supplies the registered line, never a value from tool_input.
 export function reviewEvent(input,line,root,adapter,notice) {
   const event=input.hook_event_name;
   const name=actionName(input);
@@ -500,21 +783,32 @@ export function reviewEvent(input,line,root,adapter,notice) {
   if(event==="PostToolUse" && /\bmerge\b/.test(input.tool_input?.command??input.tool_input?.cmd??"")){
     try {finishMerge(input,line);} catch { /* No fresh allowance if the receipt is unknown. */ }
   }
+  if(event==="PostToolUse"&&(create.has(name)||resume.has(name))){
+    try{transaction(db=>settle(db,line,input,adapter))}catch{} // keep unknown
+  }
   if(!pre&&!owner)return null;
   try {
     if(!line||!root)throw Error("unbound project");
-    const version=pre || /^Разрешаю одну дополнительную ревизию/iu.test(input.prompt??"") ? snapshot(root) : "";
+    const version=pre || answerPattern.test(input.prompt??"") || extraAnswer.test(String(input.prompt??"").trim()) ? snapshot(root) : "";
     // Repeated calls take the original role ceiling. A different branch or
     // narrower later diff must not buy another round.
-    const snapshotID=(owner||pre&&!nested(input))?transaction(db=>current(db,line)):null;
-    const risk=pre&&!nested(input)&&(!snapshotID||snapshotID.version==="pending")?packageRisk(root):null;
-    if(pre && risk!==null && snapshot(root)!==version)return deny("Во время оценки изменился коммит. Сверь версию пакета.");
+    // Claim native deliveries, resolve the work, and record the receipt under
+    // one write lock. No two-process read/insert gap for the same owner turn.
+    if(owner){
+      const response=transaction(db=>ownerEvent(db,line,input,version,root,adapter));
+      if(typeof response==="string")notice?.(response);
+      return null;
+    }
+    if(nested(input)||bulk.has(name)||!idOK(input.tool_use_id)||!idOK(input.session_id)||version==="unversioned")return deny(failed);
+    const snapshotID=transaction(db=>current(db,line));
+    const pendingDecision=transaction(db=>choiceFor(db,line,input.session_id));
+    const risk=(!snapshotID||snapshotID.closed||snapshotID.version==="pending"||pendingDecision)?packageRisk(root):null;
+    if(snapshot(root)!==version)return deny("Во время оценки изменился коммит. Сверь версию пакета.");
     const result=transaction(db=>{
-      if(pre&&!nested(input)&&current(db,line)?.id!==snapshotID?.id)
+      if(current(db,line)?.id!==snapshotID?.id||choiceFor(db,line,input.session_id)?.event!==pendingDecision?.event)
         return deny("Во время оценки сменилось поручение. Сверь исходное сообщение.");
-      return pre?charge(db,line,input,risk,version,name):ownerEvent(db,line,input,version,root,snapshotID?.id??"",adapter);
+      return charge(db,line,root,input,risk,version,name,adapter);
     })??null;
-    if(owner&&typeof result==="string"){notice?.(result);return null;}
     return result;
   }catch{return pre?deny(failed):null;}
 }
@@ -577,7 +871,7 @@ export function budgetHook(input,adapter,notice) {
   const kind=actionName(input);
   const event=input.hook_event_name;
   const launch=event==="PreToolUse" && (create.has(kind)||resume.has(kind)||bulk.has(kind));
-  if(!launch && event!=="UserPromptSubmit" &&
+  if(!launch && event!=="UserPromptSubmit" && event!=="PostToolUse" && event!=="PostToolUseFailure" &&
      !(event==="PostToolUse" && /\bmerge\b/.test(input.tool_input?.command??input.tool_input?.cmd??"")))return null;
   try {
     const root=reviewRoot(input.cwd);

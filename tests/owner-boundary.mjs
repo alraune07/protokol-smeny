@@ -10,6 +10,12 @@ import {execFileSync} from 'node:child_process';
 const base=resolve(process.argv[2]??'codex-marketplace/plugins/protokol-smeny');
 const temp=realpathSync.native(mkdtempSync(join(tmpdir(),'owner-proof-')));
 after(()=>rmSync(temp,{force:true,recursive:true,maxRetries:3}));
+
+import {execFileSync as fixtureGit} from 'node:child_process';
+for(const args of [['init','-q','-b','main'],['config','user.name','Local fixture'],
+ ['config','user.email','fixture@example.invalid'],['commit','--allow-empty','-qm','seed']])
+ fixtureGit('git',args,{cwd:temp,windowsHide:true,stdio:'pipe'});
+
 process.env.HOME=process.env.USERPROFILE=temp;
 const mod=await import(pathToFileURL(join(base,'scripts/lib/review-budget.mjs')));
 const {lineId,budgetHook,reviewStatus,rank,dispatchReview,reviewRoot}=mod;
@@ -25,7 +31,7 @@ function fixture(){
  return cwd;
 }
 function start(cwd){
- prompt(cwd,'Подготовь проверку резервной копии');
+ prompt(cwd,'Подготовь проверку резервной копии');chooseNew(cwd,'owner-session');
  assert.equal(budgetHook(launch(cwd)),null);
  return state(cwd).package;
 }
@@ -38,7 +44,7 @@ test('owner accepts, then requests a separate result without a trigger phrase',(
  for(const words of ['Спасибо!','Войди в смену.','Продолжай','Поправь этот файл','Как ты это сделал?','Проверь ещё раз','Уточнение: цвет синий']){
   prompt(d,words);assert.equal(state(d).package,id);
  }
- prompt(d,'Теперь подготовь расписание публикаций');
+ prompt(d,'Теперь подготовь расписание публикаций');chooseNew(d,'owner-session');
  const b=state(d);
  assert.notEqual(b.package,id);assert.equal(b.previous,id);assert.ok(b.pending);
  assert.equal(budgetHook(launch(d)),null);
@@ -49,7 +55,7 @@ test('combined confirmation and request; replay with old or fresh envelope',()=>
  const d=fixture();
  prompt(d,'Новое поручение: А-123. Подготовь отчёт');
  const id=state(d).package;
- const request=event(d,{prompt:'А-123 принимаю, откатывать не нужно. Разберись точечно с Git проекта.'});
+ const request=event(d,{prompt:'А-123 принимаю, откатывать не нужно. А-124. Разберись точечно с Git проекта.'});
  budgetHook(request);const b=state(d);
  assert.notEqual(b.package,id);assert.equal(b.previous,id);
  budgetHook(request);
@@ -58,7 +64,7 @@ test('combined confirmation and request; replay with old or fresh envelope',()=>
  assert.equal(state(d).boundary,'replay','replay is recorded, not silently rolled back');
  assert.equal(budgetHook(launch(d)),null);
  prompt(d,'Принимаю');assert.ok(state(d).closed);
- prompt(d,'Разберись точечно с Git проекта.');assert.notEqual(state(d).package,b.package);
+ prompt(d,'Разберись точечно с Git проекта.');chooseNew(d,'owner-session');assert.notEqual(state(d).package,b.package);
 });
 test('clarification, unfinished task, multi-part request, budget evasion and post-compact restarts',()=>{
  const d=fixture(),id=start(d);
@@ -68,7 +74,7 @@ test('clarification, unfinished task, multi-part request, budget evasion and pos
  for(const kind of ['SessionStart','PreCompact','PostCompact','Stop','PostToolUse'])
   budgetHook(event(d,{hook_event_name:kind,prompt:'Принимаю. Создай вторую задачу'}));
  assert.ok(blocked(budgetHook(launch(d,'challenge',{session_id:'other'}))));
- assert.equal(budgetHook(launch(d,'blind',{session_id:'receiver'})),null);
+ assert.ok(blocked(budgetHook(launch(d,'blind',{session_id:'receiver'}))));assert.equal(state(d).total,1);prompt(d,'Продолжай');assert.equal(budgetHook(launch(d,'blind')),null);
  assert.equal(state(d).package,id);assert.equal(state(d).total,2);
 });
 test('tool and agent events cannot close or rotate an owner budget',()=>{
@@ -88,7 +94,7 @@ test('cancellation stops work, no extra charge on continuation',()=>{
  assert.equal(state(d).closed,true);assert.equal(state(d).boundary,'cancel');
  prompt(d,'Продолжи'); assert.equal(state(d).package,id);
  assert.ok(blocked(budgetHook(launch(d,'blind'))));
- prompt(d,'Создай каталог звуков');assert.notEqual(state(d).package,id);
+ prompt(d,'Создай каталог звуков');chooseNew(d,'owner-session');assert.notEqual(state(d).package,id);
 });
 test('same message token with different body cannot authorize a second action',()=>{
  const d=fixture(),id=start(d),key=randomUUID();
@@ -98,7 +104,7 @@ test('same message token with different body cannot authorize a second action',(
 });
 test('project-specific ownership and history survive window change',()=>{
  const d=fixture(),other=fixture(),id=start(d),id2=start(other);
- prompt(d,'Принимаю. Составь план нового фильма',{session_id:'handoff'});
+ prompt(d,'Принимаю. Н-8. Составь план нового фильма',{session_id:'handoff'});
  assert.equal(state(d).package,id);assert.equal(state(d).closed,false);
  const dir=join(d,'.protokol/sostoyanie');mkdirSync(dir,{recursive:true});
  const key='1'.repeat(64);
@@ -107,7 +113,7 @@ test('project-specific ownership and history survive window change',()=>{
    phase:'entered',action:'done',pendingAdmission:false,firstToolPending:false,
    readCall:'read',readComplete:'read',ordinaryExit:true,firstResultID:'first',
    exitAt:Date.now(),createdAtVerified:Date.now(),enteredAt:Date.now(),readHandoff:'a'.repeat(64),firstToolClaimedAt:Date.now(),firstResultAt:Date.now()}));
- prompt(d,'Принимаю. Составь план нового фильма',{session_id:'handoff'});
+ prompt(d,'Принимаю. Н-8. Составь план нового фильма',{session_id:'handoff'});
  assert.notEqual(state(d).package,id);assert.equal(state(other).package,id2);
  assert.equal(state(other).closed,false);
  const db=new DatabaseSync(join(temp,'.config/protokol-smeny/review-budget.sqlite'),{readOnly:true});
@@ -140,8 +146,19 @@ test('legacy package migration keeps the historic id and calls',()=>{
  db.close();
  prompt(d,'Войди в смену.');assert.equal(state(d).package,'legacy');
  assert.ok(blocked(budgetHook(launch(d))));
- prompt(d,'Работа принята. Подготовь договор');
+ prompt(d,'Работа принята. Н-8. Подготовь договор');
  assert.equal(state(d).package,'legacy');assert.equal(state(d).closed,false);
- prompt(d,'Работа принята. Подготовь договор',{session_id:'old'});
+ prompt(d,'Работа принята. Н-8. Подготовь договор',{session_id:'old'});
  assert.equal(state(d).previous,'legacy');assert.equal(state(d).total,1);
 });
+
+// Simulate a real decision only after a metered operation requested it.
+function chooseNew(cwd,session_id,client='codex'){
+ const result=budgetHook({cwd,session_id,tool_name:'Agent',tool_input:{name:'challenge'},
+  hook_event_name:'PreToolUse',tool_use_id:randomUUID()},client);
+ const reason=result?.hookSpecificOutput?.permissionDecisionReason??'';
+ const option=reason.match(/2-[0-9a-f]{16}/u)?.[0];
+ assert.ok(option,reason);
+ const id=client==='codex'?{turn_id:randomUUID()}:{prompt_id:randomUUID()};
+ budgetHook({cwd,session_id,hook_event_name:'UserPromptSubmit',prompt:option,...id},client);
+}

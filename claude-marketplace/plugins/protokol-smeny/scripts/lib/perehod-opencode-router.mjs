@@ -419,7 +419,7 @@ export function роутерПереходаOpenCode(ctx, directory, { projectTr
       return eventForLine({...input,cwd});
     },
     protect(input){
-      const block=budgetHook({...input,cwd,hook_event_name:"PreToolUse"});
+      const block=budgetHook({...input,cwd,hook_event_name:"PreToolUse"},"opencode");
       if(block)return block.hookSpecificOutput.permissionDecisionReason;
       // Some project bridges replace the generic entry hook. Check before dispatch.
       const refusal=checkPackage({...input,cwd})?.hookSpecificOutput?.permissionDecisionReason;

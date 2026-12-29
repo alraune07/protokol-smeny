@@ -1850,12 +1850,12 @@ export default {
       порогСжатия = Number((await хранилище.get("порогСжатия"))?.порог) || ПОРОГ_ПО_УМОЛЧАНИЮ;
     } catch {}
 
-    const выполнить = async (событие, значение, вход, допСреда) => {
+    const выполнить = async (событие, значение, вход, допСреда, операция) => {
       if(событие==="PostToolUse")переходСмены?.research?.(вход);
       if(событие==="UserPromptSubmit"&&КОРНИ.get(вход.session_id)?.агент===false)
         переходСмены?.research?.(вход,text=>положитьРазово(вход.session_id,text));
       if(событие==="PreToolUse"){
-        const why=переходСмены?.protect(вход) || (await переходСмены?.retired?.(вход.session_id,false,вход) ? "Сверь штатную передачу и действующее окно." : null);
+        const why=переходСмены?.protect(операция?{...вход,reviewOperation:операция}:вход) || (await переходСмены?.retired?.(вход.session_id,false,вход) ? "Сверь штатную передачу и действующее окно." : null);
         if(why)return [{код:0,stdout:JSON.stringify({hookSpecificOutput:{hookEventName:"PreToolUse",permissionDecision:"deny",permissionDecisionReason:why}}),stderr:"",мс:0,хук:{команда:"protocol-transition-state"}}];
       }
       const хуки = хукиСобытия(папка, событие, значение);
@@ -2073,7 +2073,30 @@ export default {
         const п = event.prompt;
         const текст = typeof п === "string" ? п : String(п?.text ?? "");
         const путь = await стенограмма(sid);
-        const итоги = await выполнить("UserPromptSubmit", undefined, { ...основаВхода(sid, "UserPromptSubmit", путь), prompt: текст, prompt_id:idХода });
+        // A transport turn is for the ordinary hooks. Only a matching native
+        // user message in this session can attest a delivery ID for extra.
+        const evidence={};
+        if(/^(?:(?:Разрешить|Отказать) · )?extra[+-]/u.test(текст.trim())){
+          const supplied=event.messageID;
+          const bad=x=>x&&(x.synthetic||x.isSynthetic||x.is_synthetic||x.is_agent||x.isMeta||x.is_meta||
+            x.agent_id||x.parent_session_id||x.source_thread_id||x.sourceThreadId||x.delegated||x.automation_id||
+            x.is_compaction||x.is_replay||x.replayed||x.is_automatic||x.is_tool_result||
+            [x.role,x.source,x.origin,x.author?.role].some(y=>y!=null&&!/^(?:user|human|owner|direct|prompt|desktop|cli|vscode)$/i.test(y)));
+          if([event,event.metadata,event.message,п,п?.metadata].some(bad))evidence.reviewOriginInvalid=true;
+          if(supplied!=null){
+            const messages=await сообщенияОкна(sid);
+            const matching=messages.filter(m=>m.id===supplied);
+            const row=matching[0];
+            if(typeof supplied!=="string"||!/^[A-Za-z0-9._:-]{1,200}$/.test(supplied))evidence.reviewOriginInvalid=true;
+            else if(matching.length){
+              if(matching.length!==1||row.type!=="user"||row.text!==текст||bad(row)||bad(row.metadata)||
+                 (row.sessionID!=null&&row.sessionID!==sid)||
+                 [...messages].reverse().find(m=>m.type==="user")!==row)evidence.reviewOriginInvalid=true;
+              else evidence.reviewNativeID=supplied;
+            }
+          }
+        }
+        const итоги = await выполнить("UserPromptSubmit", undefined, { ...основаВхода(sid, "UserPromptSubmit", путь), prompt: текст, prompt_id:idХода,...evidence });
         for (const р of итоги) {
           // OpenCode не даёт хуку prompt остановить или стереть сообщение (справка: «do not expose a typed rejection API»):
           // отказ хука модель получает припиской к следующему запросу.
@@ -2168,7 +2191,7 @@ export default {
           лог("НАСТРОЙКИ-БИТЫ", { sid: хвост(sid), tool: event.tool, файлов: битые.length });
         }
         for (const вар of решение === "deny" && битые.length ? [] : варианты) {
-          const итоги = await выполнить("PreToolUse", вар.имя, { ...основаВхода(sid, "PreToolUse", путь), tool_name: вар.имя, tool_input: вар.ввод, tool_use_id: event.id, ...агент });
+          const итоги = await выполнить("PreToolUse", вар.имя, { ...основаВхода(sid, "PreToolUse", путь), tool_name: вар.имя, tool_input: вар.ввод, tool_use_id: event.id, ...агент }, undefined, {tool:event.tool,input:event.input??{},agent:event.agent??null});
           for (const р of итоги) {
             if (!р.ошибка) хуковСтартовало++;
             if (р.таймаут) неудачи.push(`${вар.имя}: срок вышел`);
