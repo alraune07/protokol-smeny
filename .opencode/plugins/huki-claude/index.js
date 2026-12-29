@@ -2375,7 +2375,7 @@ export default {
         const к = await корень(event.sessionID);
         const sid = к.корень;
         const completedReview = (event.tool === "subagent" || event.tool === "task") &&
-          /^(ok|success|succeeded|completed)$/iu.test(String(event.status));
+          typeof event.status === "string" && /^(ok|success|succeeded|completed)$/iu.test(event.status);
         if (запрет?.effect === "deny" && (event.status === "completed" || completedReview)) {
           // Запрет был, а инструмент всё же исполнился: проверку разрешения этот инструмент не спросил. Молчать нельзя.
           лог("ЗАПРЕТ-ПОТЕРЯН", { tool: event.tool, sid: хвост(sid) });
@@ -2410,11 +2410,14 @@ export default {
           const identity=review?{tool:event.tool,input:event.input??{},agent:event.agent??null}:undefined;
           const result=event.result;
           const native=review && result && typeof result==="object" && typeof result.agent_id==="string"
-            ? {...result, is_error:[event,event.metadata,result,result.metadata].some(x=>x&&(
+            ? {...result, is_error:[event, event.metadata, event.message, event.message?.metadata,
+                result, result.metadata, result.message, result.message?.metadata].some(x=>x&&(
+                x.is_replay||x.replayed||x.run_in_background||x.killed||x.failed||x.isCancelled||
+                x.isCanceled||x.isInterrupted||x.isAborted||x.returncode!=null&&x.returncode!==0||
                 x.error||x.isError||x.is_error||x.canceled||x.cancelled||x.interrupted||x.aborted||x.running||
                 x.pending||x.timed_out||x.timedOut||x.signal||x.killed||x.background||x.ok===false||
                 x.success===false||x.completed===false||[x.exit_code,x.exitCode,x.code].some(y=>y!=null&&y!==0)||
-                [x.status,x.state].some(y=>y!=null&&!/^(ok|success|succeeded|completed)$/iu.test(String(y)))))}
+                [x.status,x.state].some(y=>y!=null&&(typeof y!=="string"||!/^(ok|success|succeeded|completed)$/iu.test(y)))))}
             : undefined;
           const итоги = await выполнить("PostToolUse", вар.имя, {
             ...основаВхода(sid, "PostToolUse", путь),
