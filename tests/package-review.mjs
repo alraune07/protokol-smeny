@@ -88,6 +88,7 @@ for(const [i,name] of projects.entries()){
    assert.ok(записатьИтог(d,'release',1,2,'test').ок);
    assert.ok(denied(budgetHook(launch(d,'challenge','Repeat after the final result'),client)));
    assert.ok(закрытьПакет(d,'release').ок);
+   assert.ok(denied(budgetHook(launch(d,'challenge','A novel risk after closure'),client)));
   }
   assert.throws(()=>reports(git(d,'rev-parse','HEAD'),'fixture-owner',join(temp,'missing'),d));
  });
@@ -108,6 +109,36 @@ test('duplicate, independent roles and attributed correction',()=>{
  assert.equal(budgetHook(launch(d,'challenge','Risk of stale state after cancellation'),'codex'),null);
  assert.ok(denied(budgetHook({...launch(d,'challenge','A wrong generation risk'),target_line:'other'},'codex')));
  assert.ok(denied(budgetHook({...launch(d,'blind','Attempt after cancellation'),cancelled:true},'codex')));
- assert.equal(reviewStatus(lineId(d)).reviews.length,3);
+ const first=reviewStatus(lineId(d)).reviews;
+ assert.equal(first.length,3);
+ assert.ok(denied(budgetHook(launch(d,'challenge2','Risk of stale state after cancellation'),'codex')));
+ const success={...call,hook_event_name:'PostToolUse',tool_response:{agent_id:'agent1'}};
+ for(const fields of [{canceled:true},{tool_input:{...call.tool_input,message:'different'}},
+    ...['canceled','interrupted','is_error','isError','aborted','running'].map(key=>({tool_response:{agent_id:'agent1',[key]:true}}))]){
+   budgetHook({...success,...fields},'codex');
+   assert.equal(reviewStatus(lineId(d)).reviews[0].phase,'unknown');
+ }
+ budgetHook(success,'codex');
+ assert.equal(reviewStatus(lineId(d)).reviews[0].phase,'sent');
+});
+test('merge belongs to its branch even when another was reviewed later',()=>{
+ const d=join(temp,'cross');
+ mkdirSync(join(d,'.protokol'),{recursive:true});
+ writeFileSync(join(d,'.protokol/nastroyki.json'),'{"проект":"cross"}');
+ git(d,'init','-q','-b','main');
+ git(d,'-c','user.name=Local','-c','user.email=fixture@example.invalid','commit','--allow-empty','-qm','seed');
+ for(const branch of ['A','B']){
+  git(d,'switch','-qc',branch);
+  assert.ok(открытьПакет(d,branch,'review '+branch).ок);
+  assert.equal(budgetHook(launch(d,'challenge','Check the complete package'),'codex'),null);
+ }
+ git(d,'switch','-q','A');
+ const merge={cwd:d,session_id:'fixture-owner',tool_name:'Bash',tool_use_id:randomUUID(),
+  hook_event_name:'PostToolUse',tool_input:{cmd:'git merge --ff-only '+git(d,'rev-parse','HEAD')}};
+ expectMerge(merge,lineId(d));
+ budgetHook({...merge,tool_response:{exit_code:0}},'codex');
+ assert.ok(denied(budgetHook(launch(d,'blind','Assess clean diff only'),'codex')));
+ git(d,'switch','-q','B');
+ assert.equal(budgetHook(launch(d,'blind','Assess clean diff only'),'codex'),null);
 });
 test.after(()=>rmSync(temp,{recursive:true,force:true,maxRetries:3}));

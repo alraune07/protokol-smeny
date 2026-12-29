@@ -246,12 +246,13 @@ function reviewScope(root,line) {
   const branch=веткаПроекта(root);
   const pkg=branch && прочестьПакет(root,branch);
   const version=snapshot(root);
-  const opened=pkg?.открыт && Number.isSafeInteger(pkg.когда) ? pkg.когда : null;
+  const opened=Number.isSafeInteger(pkg?.когда) ? pkg.когда : null;
   const id=hashEvent(JSON.stringify([line,branch,opened??version]));
-  return {id,version,opened,finished:Boolean(pkg?.открыт && (pkg.итог||pkg.неНужна))};
+  return {id,version,opened,closed:pkg?.открыт===false,finished:Boolean(pkg?.итог||pkg?.неНужна)};
 }
 
 function prepareAudit(db) {
+  db.exec("CREATE TABLE IF NOT EXISTS review_operations(line TEXT,scope TEXT,role TEXT,logical TEXT,dispatch TEXT,PRIMARY KEY(line,scope,role,logical))");
   db.exec("CREATE TABLE IF NOT EXISTS review_merges(line TEXT,call TEXT,session TEXT,scope TEXT,completed INTEGER,PRIMARY KEY(line,call))");
   db.exec("CREATE TABLE IF NOT EXISTS package_reviews("+
     "line TEXT NOT NULL, scope TEXT NOT NULL, dispatch TEXT NOT NULL, owner TEXT NOT NULL,"+
@@ -270,7 +271,11 @@ function submitReview(db,input,line,root,client,scope,role,risk) {
   if(!matchesGeneration(input,scope.id,line)||input.assignment_id!=null&&input.assignment_id!==scope.id)return deny(failed);
   if(db.prepare("SELECT 1 FROM review_merges WHERE line=? AND scope=? AND completed IS NOT NULL").get(line,scope.id))
     return deny("Пакет уже влит. Сверь новую работу линии.");
-  if(scope.finished)return deny("Итог пакета записан. Проверь исправления автоматическими тестами.");
+  if(scope.closed)return deny("Пакет закрыт.");
+  const params=input.tool_input;
+  const text=[params.message,params.prompt,params.description].find(x=>typeof x==="string"&&x.trim())??"";
+  const specific=/(?:риск|risk|угроз|дефект|уязвим|регресси)/iu.test(text)&&text.trim().split(/\s+/u).length>=3;
+  if(scope.finished&&!specific)return deny("Итог записан. Укажи конкретный оставшийся риск.");
   if(!roles.slice(0,risk).includes(role))return deny("Для этой роли нет основания по риску пакета.");
   if(db.prepare("SELECT 1 FROM calls WHERE line=? AND id=?").get(line,call))
     return deny("Ранее учтённый вызов.");
@@ -278,16 +283,21 @@ function submitReview(db,input,line,root,client,scope,role,risk) {
   if(first){
     // A follow-up must identify a distinct risk, not merely change the call ID.
     const previous=db.prepare("SELECT 1 FROM package_reviews WHERE line=? AND scope=? AND role=?").get(line,scope.id,role);
-    const p=input.tool_input;
-    const reason=[p.message,p.prompt,p.description].find(x=>typeof x==="string"&&x.trim().split(/\s+/u).length>=3);
-    if(previous&&!reason)return deny("Повторная проверка требует описания оставшегося риска. Сначала проверь исправления тестами.");
+    if(previous&&!specific)return deny("Опиши отдельный существенный риск для дополнительной проверки.");
     const target=recipient(root,first,first.client,first.created);
     if(!target||target.session!==session||first.client!==client)return deny("Сверь получателя пакета и принятую передачу.");
   }
   const digest=operationDigest(input,client,role);
+  // A cosmetic role name or a fresh transport ID cannot create a new operation.
+  // The full digest, including all arguments, still binds the delivery result.
+  const logical=hashEvent(text.normalize("NFC").trim());
+  if(db.prepare("SELECT 1 FROM review_operations WHERE line=? AND scope=? AND role=? AND logical=?")
+      .get(line,scope.id,role,logical))return deny("Повтор той же ревизии удержан.");
   const count=db.prepare("INSERT OR IGNORE INTO package_reviews VALUES(?,?,?,?,?,?,?,?,?,?)")
     .run(line,scope.id,call,session,client,role,scope.version,digest,Date.now(),"unknown").changes;
-  return count===1 ? null : deny("Повтор той же ревизии удержан. Сверь исход первого вызова.");
+  if(count!==1)return deny("Повтор той же ревизии удержан. Сверь исход первого вызова.");
+  db.prepare("INSERT INTO review_operations VALUES(?,?,?,?,?)").run(line,scope.id,role,logical,call);
+  return null;
 }
 
 export function reviewEvent(input,line,root,adapter) {
@@ -299,16 +309,26 @@ export function reviewEvent(input,line,root,adapter) {
   const client=adapter??"codex";
   if(event==="PostToolUse"){
     const r=input.tool_response;
-    if(!nested(input)&&idOK(input.tool_use_id)&&idOK(input.session_id)&&r&&idOK(r.agent_id)&&
-       !input.cancelled&&!input.interrupted&&!input.error&&!r.error&&!r.isError&&!r.pending&&!r.running&&
-       !r.cancelled&&r.success!==false&&(r.exit_code==null||r.exit_code===0)&&
-       (r.status==null||/^(ok|success|completed)$/iu.test(r.status))){
-      try{transaction(db=>{
-        prepareAudit(db);
-        db.prepare("UPDATE package_reviews SET phase='sent' WHERE line=? AND dispatch=? AND owner=? AND client=? AND phase='unknown'")
-          .run(line,input.tool_use_id,input.session_id,client);
-      });}catch{/* Uncertain delivery stays recorded. */}
-    }
+    const failedResult=x=>x&&(x.error||x.isError||x.is_error||x.interrupted||x.cancelled||x.canceled||
+      x.aborted||x.killed||x.signal||x.pending||x.running||x.timed_out||x.timedOut||x.background||
+      x.success===false||x.completed===false||x.ok===false||
+      [x.exit_code,x.exitCode,x.returncode,x.code].some(v=>v!=null&&v!==0)||
+      [x.status,x.state].some(v=>v!=null&&!/^(ok|success|succeeded|completed)$/iu.test(String(v))));
+    if(nested(input)||!idOK(input.tool_use_id)||!idOK(input.session_id)||!role||
+       !r||!idOK(r.agent_id)||[input,input.metadata,r,r.metadata].some(failedResult))return null;
+    try{transaction(db=>{
+      prepareAudit(db);
+      const row=db.prepare("SELECT * FROM package_reviews WHERE line=? AND dispatch=?").get(line,input.tool_use_id);
+      if(!row||row.owner!==input.session_id||row.client!==client||row.role!==role||
+         row.digest!==operationDigest(input,client,role)||!matchesGeneration(input,row.scope,line))return;
+      for(const x of [input,r]){
+        if(x.dispatch_id!=null&&x.dispatch_id!==row.dispatch||x.assignment_id!=null&&x.assignment_id!==row.scope||
+           x.review_role!=null&&x.review_role!==role||x.target_line!=null&&x.target_line!==line||
+           x.version!=null&&x.version!==row.version)return;
+      }
+      db.prepare("UPDATE package_reviews SET phase='sent' WHERE line=? AND dispatch=? AND phase='unknown'")
+        .run(line,input.tool_use_id);
+    });}catch{/* Uncertain delivery stays recorded. */}
     return null;
   }
   if(event!=="PreToolUse")return null;
@@ -322,7 +342,7 @@ export function reviewEvent(input,line,root,adapter) {
     if(adapter&&!["codex","opencode","claude"].includes(adapter))return deny(failed);
     const risk=packageRisk(root);
     const currentScope=reviewScope(root,line);
-    if(currentScope.id!==scope.id||currentScope.version!==scope.version||currentScope.finished)return deny(failed);
+    if(currentScope.id!==scope.id||currentScope.version!==scope.version||currentScope.closed)return deny(failed);
     return transaction(db=>submitReview(db,input,line,root,client,currentScope,role,risk));
   }catch{return deny(failed);}
 }
@@ -332,11 +352,21 @@ export function reviewEvent(input,line,root,adapter) {
 // evidence of a finished task.
 export function expectMerge(input,line){
   if(!idOK(input.tool_use_id)||!idOK(input.session_id)||nested(input))return;
+  const root=reviewRoot(input.cwd);
+  if(!root||lineId(root)!==line)return;
+  const scope=reviewScope(root,line);
+  const command=input.tool_input?.command??input.tool_input?.cmd??"";
+  // A merge executed for another checkout cannot close this checkout's package.
+  if(!command.includes(scope.version)||scope.version==="unversioned")return;
   transaction(db=>{
     prepareAudit(db);
-    const pkg=db.prepare("SELECT scope FROM package_reviews WHERE line=? AND owner=? ORDER BY rowid DESC LIMIT 1").get(line,input.session_id);
-    if(pkg)db.prepare("INSERT OR IGNORE INTO review_merges VALUES(?,?,?,?,NULL)")
-      .run(line,input.tool_use_id,input.session_id,pkg.scope);
+    const first=db.prepare("SELECT owner,created,client FROM package_reviews WHERE line=? AND scope=? ORDER BY rowid LIMIT 1")
+      .get(line,scope.id);
+    if(!first||recipient(root,first,first.client,first.created)?.session!==input.session_id)return;
+    if(!db.prepare("SELECT 1 FROM package_reviews WHERE line=? AND scope=? AND version=?")
+        .get(line,scope.id,scope.version))return;
+    db.prepare("INSERT OR IGNORE INTO review_merges VALUES(?,?,?,?,NULL)")
+      .run(line,input.tool_use_id,input.session_id,scope.id);
   });
 }
 

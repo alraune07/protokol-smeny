@@ -70,7 +70,7 @@
   "claude-marketplace/plugins/protokol-smeny/scripts/lib/python-imports.py": "644404ba711b220cd6fbfae81af7039481985cb45f0211cfd3d07b6eec8cbccb",
   "claude-marketplace/plugins/protokol-smeny/scripts/lib/python-reference.mjs": "1900ededf953bd5e1872a997d74caaf3cbb9c1be9b05b01752939346786c83b3",
   "claude-marketplace/plugins/protokol-smeny/scripts/lib/research-events.mjs": "97d6e160d5700a50c2f4702e35fba52c1d145f3b75f1eb764abf45c014f33166",
-  "claude-marketplace/plugins/protokol-smeny/scripts/lib/review-budget.mjs": "c086e370c21ff86b94eba26d63c036ef4c9902dd6070d82f66a83f1bc5578c0e",
+  "claude-marketplace/plugins/protokol-smeny/scripts/lib/review-budget.mjs": "992bc08a0a3c9b00b83055e4b892a2b9d67f3c7bc59947ec0c6d6e357d0aa667",
   "claude-marketplace/plugins/protokol-smeny/scripts/lib/review-pair.mjs": "a17a8e38726ab3298de92ccc4d3b1f59d5be998eddf934228aa880b38c6e11c3",
   "claude-marketplace/plugins/protokol-smeny/scripts/lib/sostoyanie.mjs": "ee1e2ab97384cad9d0a9d4405015568bb3e5b082f9bfc9fc9817256d252d5e90",
   "claude-marketplace/plugins/protokol-smeny/scripts/lib/start.mjs": "9d373890cba5ab217bb3b98d4c3841d6d204901687918670e9692f67e48a1ace",
@@ -175,7 +175,7 @@
   "codex-marketplace/plugins/protokol-smeny/scripts/lib/python-imports.py": "644404ba711b220cd6fbfae81af7039481985cb45f0211cfd3d07b6eec8cbccb",
   "codex-marketplace/plugins/protokol-smeny/scripts/lib/python-reference.mjs": "1900ededf953bd5e1872a997d74caaf3cbb9c1be9b05b01752939346786c83b3",
   "codex-marketplace/plugins/protokol-smeny/scripts/lib/research-events.mjs": "97d6e160d5700a50c2f4702e35fba52c1d145f3b75f1eb764abf45c014f33166",
-  "codex-marketplace/plugins/protokol-smeny/scripts/lib/review-budget.mjs": "c086e370c21ff86b94eba26d63c036ef4c9902dd6070d82f66a83f1bc5578c0e",
+  "codex-marketplace/plugins/protokol-smeny/scripts/lib/review-budget.mjs": "992bc08a0a3c9b00b83055e4b892a2b9d67f3c7bc59947ec0c6d6e357d0aa667",
   "codex-marketplace/plugins/protokol-smeny/scripts/lib/review-pair.mjs": "a17a8e38726ab3298de92ccc4d3b1f59d5be998eddf934228aa880b38c6e11c3",
   "codex-marketplace/plugins/protokol-smeny/scripts/lib/sostoyanie.mjs": "ee1e2ab97384cad9d0a9d4405015568bb3e5b082f9bfc9fc9817256d252d5e90",
   "codex-marketplace/plugins/protokol-smeny/scripts/lib/start.mjs": "9d373890cba5ab217bb3b98d4c3841d6d204901687918670e9692f67e48a1ace",
@@ -209,6 +209,6 @@
   "tests/history-0.12.34/owner-clients.mjs.txt": "c27a14d5f9876f5b46ac8c1101e7596ebabd0fbbb4a3533d4e64d082f3babe86",
   "tests/history-0.12.34/owner-event.mjs.txt": "25e7920cebe4a271584666842131b3bda52e841636a972d0c9c30104441c7b82",
   "tests/history-0.12.34/owner-legacy.mjs.txt": "fb727d4928657856e17de8af41647790823421af1e9156cf2a01075039a79d4a",
-  "tests/package-review.mjs": "e2840dae1a19daaf00c8c499b4e94beab8ca0e8ce0d5c328036e5d1e860f84da",
+  "tests/package-review.mjs": "3f20a5687ab440ca8336052e2fd40aa2ac66234aa6a403dca9b5545dc0a28634",
   "tests/search-status.mjs": "3d09ee690f6f085dda552a4062a0f7d46be6f4e92be63e3decbf96ecfcb7be77"
 }
