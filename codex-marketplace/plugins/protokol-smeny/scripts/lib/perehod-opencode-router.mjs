@@ -414,8 +414,8 @@ export function роутерПереходаOpenCode(ctx, directory, { projectTr
       }
       return false;
     },
-    research(input){
-      budgetHook({...input,cwd});
+    research(input,notice){
+      budgetHook({...input,cwd},"opencode",notice);
       return eventForLine({...input,cwd});
     },
     protect(input){

@@ -46,7 +46,9 @@ test('owner accepts, then requests a separate result without a trigger phrase',(
  assert.equal(state(d).total,2);
 });
 test('combined confirmation and request; replay with old or fresh envelope',()=>{
- const d=fixture(),id=start(d);
+ const d=fixture();
+ prompt(d,'Новое поручение: А-123. Подготовь отчёт');
+ const id=state(d).package;
  const request=event(d,{prompt:'А-123 принимаю, откатывать не нужно. Разберись точечно с Git проекта.'});
  budgetHook(request);const b=state(d);
  assert.notEqual(b.package,id);assert.equal(b.previous,id);
@@ -56,7 +58,7 @@ test('combined confirmation and request; replay with old or fresh envelope',()=>
  assert.equal(state(d).boundary,'replay','replay is recorded, not silently rolled back');
  assert.equal(budgetHook(launch(d)),null);
  prompt(d,'Принимаю');assert.ok(state(d).closed);
- prompt(d,'Разберись точечно с Git проекта.');assert.equal(state(d).package,b.package);
+ prompt(d,'Разберись точечно с Git проекта.');assert.notEqual(state(d).package,b.package);
 });
 test('clarification, unfinished task, multi-part request, budget evasion and post-compact restarts',()=>{
  const d=fixture(),id=start(d);
@@ -97,6 +99,15 @@ test('same message token with different body cannot authorize a second action',(
 test('project-specific ownership and history survive window change',()=>{
  const d=fixture(),other=fixture(),id=start(d),id2=start(other);
  prompt(d,'Принимаю. Составь план нового фильма',{session_id:'handoff'});
+ assert.equal(state(d).package,id);assert.equal(state(d).closed,false);
+ const dir=join(d,'.protokol/sostoyanie');mkdirSync(dir,{recursive:true});
+ const key='1'.repeat(64);
+ writeFileSync(join(dir,'perehod-'+key+'.json'),JSON.stringify({
+   key,cwd:d,sourceID:'owner-session',successorID:'handoff',client:'codex',mode:'context',
+   phase:'entered',action:'done',pendingAdmission:false,firstToolPending:false,
+   readCall:'read',readComplete:'read',ordinaryExit:true,firstResultID:'first',
+   exitAt:Date.now(),createdAtVerified:Date.now(),enteredAt:Date.now(),readHandoff:'a'.repeat(64),firstToolClaimedAt:Date.now(),firstResultAt:Date.now()}));
+ prompt(d,'Принимаю. Составь план нового фильма',{session_id:'handoff'});
  assert.notEqual(state(d).package,id);assert.equal(state(other).package,id2);
  assert.equal(state(other).closed,false);
  const db=new DatabaseSync(join(temp,'.config/protokol-smeny/review-budget.sqlite'),{readOnly:true});
@@ -130,5 +141,7 @@ test('legacy package migration keeps the historic id and calls',()=>{
  prompt(d,'Войди в смену.');assert.equal(state(d).package,'legacy');
  assert.ok(blocked(budgetHook(launch(d))));
  prompt(d,'Работа принята. Подготовь договор');
+ assert.equal(state(d).package,'legacy');assert.equal(state(d).closed,false);
+ prompt(d,'Работа принята. Подготовь договор',{session_id:'old'});
  assert.equal(state(d).previous,'legacy');assert.equal(state(d).total,1);
 });

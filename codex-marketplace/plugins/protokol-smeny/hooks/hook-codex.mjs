@@ -334,7 +334,8 @@ function run(input) {
 let input;
 try {
   input = JSON.parse(readFileSync(0, "utf8"));
-  const stopped=budgetHook(input);
+  let ownerNotice="";
+  const stopped=budgetHook(input,"codex",text=>{ownerNotice=text});
   if(stopped){
     process.stdout.write(JSON.stringify(stopped));
   }else{
@@ -377,7 +378,7 @@ try {
   }
   if(input.hook_event_name==="UserPromptSubmit" && !input.agent_id && !process.exitCode && ordinary && ordinary.continue!==false) {
     const {historyHint}=await import("../scripts/lib/history-hints.mjs");
-    const h=historyHint(input.cwd,input.prompt);
+    const h=[historyHint(input.cwd,input.prompt),ownerNotice].filter(Boolean).join("\n");
     if(h) {
       const o=ordinary.hookSpecificOutput??={hookEventName:"UserPromptSubmit"};
       if(!o.additionalContext?.includes(h))o.additionalContext=[o.additionalContext,h].filter(Boolean).join("\n");

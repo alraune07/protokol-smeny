@@ -185,9 +185,10 @@ if (н && !н.есть) {
 import { budgetHook, reviewRoot } from "./lib/review-budget.mjs";
 const вход = await прочестьВход();
 const сессия = чистыйНомер(вход.session_id);
+let ownerNotice="";
 if(process.env.PROTOKOL_DISPATCH_PARENT!=="codex" && вход.порогOpenCode===undefined){
   const event={...вход,hook_event_name:событие,cwd:process.env.CLAUDE_PROJECT_DIR||вход.cwd};
-  const budget=budgetHook(event);
+  const budget=budgetHook(event,"claude",text=>{ownerNotice=text});
   if(budget) {
     await new Promise(done=>process.stdout.write(JSON.stringify(budget),done));
     process.exit(0);
@@ -277,7 +278,7 @@ if (событие === "SessionStart") {
   if (!н.ошибка) начатьХод(н.корень, сессия);
   if (!н.ошибка && !вход.agent_id) {
     const {historyHint}=await import("./lib/history-hints.mjs");
-    const подсказка=historyHint(н.корень,вход.prompt);
+    const подсказка=[historyHint(н.корень,вход.prompt),ownerNotice].filter(Boolean).join("\n");
     if(подсказка)ответитьИВыйти({hookSpecificOutput:{hookEventName:"UserPromptSubmit",additionalContext:подсказка}});
   }
   process.exit(0);

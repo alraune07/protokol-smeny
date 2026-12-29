@@ -3,7 +3,7 @@
 import {createRequire} from "node:module";
 import {createHash,randomBytes} from "node:crypto";
 import {execFileSync} from "node:child_process";
-import {readFileSync,existsSync,lstatSync,mkdirSync,realpathSync} from "node:fs";
+import {readdirSync,readFileSync,existsSync,lstatSync,mkdirSync,realpathSync} from "node:fs";
 import {homedir} from "node:os";
 import {join,relative,dirname,sep as separator} from "node:path";
 import {найтиНастройки} from "./nastroyki.mjs";
@@ -111,10 +111,11 @@ function transaction(fn) {
       "CREATE TABLE IF NOT EXISTS events(line TEXT, id TEXT, PRIMARY KEY(line,id))",
       "CREATE TABLE IF NOT EXISTS calls(line TEXT, id TEXT, package TEXT NOT NULL REFERENCES packages(id), role TEXT NOT NULL, extra INTEGER NOT NULL, version TEXT NOT NULL, created INTEGER NOT NULL, PRIMARY KEY(line,id))",
       "CREATE TABLE IF NOT EXISTS completions(line TEXT, call TEXT, session TEXT, package TEXT NOT NULL REFERENCES packages(id), PRIMARY KEY(line,call))",
-      "CREATE TABLE IF NOT EXISTS task_history(line TEXT NOT NULL,id TEXT PRIMARY KEY,previous TEXT NOT NULL,fingerprint TEXT NOT NULL,event TEXT NOT NULL,tag TEXT NOT NULL,created INTEGER NOT NULL,UNIQUE(line,fingerprint))",
+      "CREATE TABLE IF NOT EXISTS task_history(line TEXT NOT NULL,id TEXT PRIMARY KEY,previous TEXT NOT NULL,fingerprint TEXT NOT NULL,event TEXT NOT NULL,tag TEXT NOT NULL,created INTEGER NOT NULL)",
       "CREATE TABLE IF NOT EXISTS task_log(line TEXT NOT NULL,event TEXT NOT NULL,package TEXT NOT NULL,kind TEXT NOT NULL,digest TEXT NOT NULL,created INTEGER NOT NULL,PRIMARY KEY(line,event))",
       "CREATE UNIQUE INDEX IF NOT EXISTS one_role ON calls(package,role) WHERE extra=0"
     ].join(";\n"));
+    migrateOwnerEvents(db);
     const result=fn(db);
     db.exec("COMMIT");
     return result;
@@ -147,7 +148,132 @@ const idOK=value=>typeof value==="string" && /^[A-Za-z0-9._:-]{1,200}$/.test(val
 // Only a direct prompt may change it. Keep message digests, never prompt contents.
 const hashEvent=s=>createHash("sha256").update(s).digest("hex");
 const normal=s=>s.normalize("NFKC").replace(/[\u200B-\u200F\uFEFF]/gu,"").trim().replace(/\s+/gu," ").toLowerCase();
-const taskTag=s=>/^(?:(?:новое поручение|новая задача|принимаю|закрываю|результат|работу|задачу|поручение)[\s:—-]+)*([a-zа-яё]{1,6}[-‑]\d{1,8})(?=$|[\s:,.!—])/iu.exec(s)?.[1]?.replace("‑","-")??"";
+// Event identity and task identity are different. The random package ID
+// is the generation. Native IDs and aliases are scoped by the trusted line.
+function migrateOwnerEvents(db){
+  db.exec("CREATE TABLE IF NOT EXISTS owner_clients(line TEXT NOT NULL,package TEXT NOT NULL,client TEXT NOT NULL,PRIMARY KEY(line,package));"+
+    "CREATE TABLE IF NOT EXISTS owner_questions(line TEXT PRIMARY KEY,package TEXT NOT NULL,session TEXT NOT NULL,client TEXT NOT NULL,route TEXT NOT NULL,event TEXT NOT NULL,created INTEGER NOT NULL)");
+  const legacy=db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='task_history'").get()?.sql;
+  if(/unique\s*\(\s*line\s*,\s*fingerprint\s*\)/i.test(legacy??"")){
+    // The existing BEGIN IMMEDIATE covers the copy, indexes and current event.
+    // Keep the original table for inspection. Never rewrite calls or balances.
+    db.exec("ALTER TABLE task_history RENAME TO task_history_v1;"+
+      "CREATE TABLE task_history(line TEXT NOT NULL,id TEXT PRIMARY KEY,previous TEXT NOT NULL,fingerprint TEXT NOT NULL,event TEXT NOT NULL,tag TEXT NOT NULL,created INTEGER NOT NULL);"+
+      "INSERT INTO task_history(line,id,previous,fingerprint,event,tag,created) SELECT line,id,previous,fingerprint,event,tag,created FROM task_history_v1;");
+  }
+  db.exec("CREATE INDEX IF NOT EXISTS task_text_lookup ON task_history(line,fingerprint);"+
+    "CREATE TABLE IF NOT EXISTS owner_receipts(line TEXT NOT NULL,event TEXT NOT NULL,session TEXT NOT NULL,generation TEXT NOT NULL,target TEXT NOT NULL,digest TEXT NOT NULL,outcome TEXT NOT NULL,successor TEXT,PRIMARY KEY(line,event));"+
+    "CREATE TABLE IF NOT EXISTS owner_aliases(line TEXT NOT NULL,alias TEXT NOT NULL,event TEXT NOT NULL,PRIMARY KEY(line,alias));"+
+    "CREATE INDEX IF NOT EXISTS owner_digests ON owner_receipts(line,digest)");
+}
+function scopes(fragment){
+  return [...new Set([...normal(fragment).matchAll(/(?:^|[^\p{L}\p{N}_])([a-zа-яё]{1,6})[-‐‑–—]?(\d{1,8})(?=$|[^\p{L}\p{N}_])/giu)].map(m=>m[1]+"-"+m[2]))];
+}
+const taskTag=s=>{
+  const tags=scopes(s);
+  return tags.length===1?tags[0]:"";
+};
+function eventAddress(input){
+  const names=["turn_id","prompt_id","message_id","event_id","original_turn_id","original_message_id","source_event_id","original_event_id","source_turn_id","source_message_id"];
+  const list=[];
+  for(const envelope of [input,input.metadata,input.message].filter(Boolean)){
+    if(envelope.session_id!=null&&envelope.session_id!==input.session_id)return null;
+    for(const key of names)if(envelope[key]!=null){
+      if(!idOK(envelope[key]))return null;
+      list.push(envelope[key]);
+    }
+  }
+  if(!list.length)return null;
+  return [...new Set(list)];
+}
+// A caller-supplied generation can narrow the target, never prove a handoff.
+function matchesGeneration(input,prior,line){
+  for(const e of [input,input.metadata,input.message].filter(Boolean)){
+    for(const k of ["target_package_id","owner_generation","task_generation","package_id","target_generation"]){
+      if(e[k]!=null&&e[k]!==prior)return false;
+    }
+    if(e.target_line!=null&&e.target_line!==line)return false;
+  }
+  return true;
+}
+// Client is selected by the local entry point, not by text or user metadata.
+const validMillis=value=>Number.isSafeInteger(value)&&value>0&&value<=Date.now();
+const handoffHash=value=>typeof value==="string"&&/^[a-f0-9]{64}$/.test(value);
+function delivered(t,client){
+  if(t.client!==client||t.phase!=="entered"||t.action!=="done"||t.firstToolPending!==false||
+     !idOK(t.sourceID)||!idOK(t.successorID)||t.sourceID===t.successorID||
+     !validMillis(t.exitAt)||!validMillis(t.enteredAt)||t.exitAt>t.enteredAt)return false;
+  const created=validMillis(t.createdAtVerified)&&t.exitAt<=t.createdAtVerified&&t.createdAtVerified<=t.enteredAt;
+  const result=validMillis(t.firstToolClaimedAt)&&validMillis(t.firstResultAt)&&
+    t.enteredAt<=t.firstToolClaimedAt&&t.firstToolClaimedAt<=t.firstResultAt;
+  if(client==="opencode"){
+    // The OpenCode store records the native read time and the first completed
+    // action. The receiver has no Desktop call IDs or admission flag.
+    return t.ordinaryExit===true&&t.noPrompt!==true&&(!Object.hasOwn(t,"pendingAdmission")||t.pendingAdmission===false)&&
+      (!Object.hasOwn(t,"createdAtVerified")||created)&&validMillis(t.ordinaryReadAt)&&
+      t.enteredAt<=t.ordinaryReadAt&&t.ordinaryReadAt<=t.firstResultAt&&
+      handoffHash(t.readHandoff)&&result;
+  }
+  if(client!=="codex"||!created||t.pendingAdmission!==false||
+     !idOK(t.readCall)||t.readComplete!==t.readCall)return false;
+  if(t.ordinaryExit===true)return result&&idOK(t.firstResultID)&&handoffHash(t.readHandoff);
+  return t.requiresRead===true&&t.ordinaryExit===undefined&&t.firstResultAt===undefined;
+}
+function eventClient(input,adapter){
+  if(adapter!=null)return adapter;
+  // Direct compatibility calls have no authority to assert a cross-client session.
+  return input.turn_id!=null?"codex":"unbound";
+}
+function primaryEvent(input,client){
+  const key=client==="codex"?input.turn_id:input.prompt_id;
+  return idOK(key)?key:null;
+}
+// One follow-up, scoped to the current session, generation and transfer.
+// This confirmation never carries a new instruction or a new reviewer grant.
+const clarification="Уточни только границу поручения. Считает ли владелец текущий результат принятым или продолжает эту же работу? До уточнения сохрани действующий бюджет.";
+function confirmsCurrent(text){
+  const s=normal(text).replace(/^(?:да|я)[,\s]+/u,"").replace(/[.!]+$/u,"");
+  const object="(?:(?:текущую|эту) (?:работу|задачу)|(?:текущий|этот) (?:результат|пакет)|(?:текущее|это) поручение)";
+  return new RegExp("^(?:принимаю "+object+"|"+object+" принимаю)$","u").test(s);
+}
+
+function recipient(root,pkg,client,created){
+  let key="",ordinary=false;
+  const endpoint=session=>({session,key,transferred:!!key,ordinary});
+  const dir=join(root,".protokol","sostoyanie");
+  if(!existsSync(dir))return endpoint(pkg.owner);
+  if(relative(realpathSync.native(dir),dir))return null;
+  const rows=[];
+  for(const name of readdirSync(dir)){
+    if(!/^perehod-[0-9a-f]{64}\.json$/.test(name))continue;
+    const path=join(dir,name),st=lstatSync(path);
+    if(!st.isFile()||st.isSymbolicLink()||st.nlink!==1||st.size>16384)return null;
+    const r=JSON.parse(readFileSync(path,"utf8"));
+    if(!r.action||r.mode!=="context")continue;
+    if(r.key!==name.slice(8,-5)||r.cwd!==root||!Number.isSafeInteger(r.exitAt))return null;
+    rows.push(r);
+  }
+  let source=pkg.owner,after=0;
+  const visited=new Set();
+  while(!visited.has(source)){
+    visited.add(source);
+    const candidates=rows.filter(r=>r.sourceID===source&&r.exitAt>after);
+    if(!candidates.length)return endpoint(source);
+    const sent=candidates.filter(r=>r.phase!=="not-created"||r.action!=="cancelled"||
+      r.reason!=="owner-withdrawn-undispatched-after-compact"||"successorID" in r||"callID" in r||
+      !Number.isSafeInteger(r.cancelledAt)||r.cancelledAt<=r.exitAt||!/^[a-f0-9]{64}$/.test(r.ownerRequestDigest??""));
+    if(!sent.length)return endpoint(source);
+    if(sent.length!==1)return null;
+    const t=sent[0];
+    if(candidates.some(x=>x!==t&&x.cancelledAt>=t.exitAt))return null;
+    if(!delivered(t,client)||!validMillis(created)||t.exitAt<created||
+       rows.filter(x=>x.successorID===t.successorID).length!==1)return null;
+    key=hashEvent(JSON.stringify([key,t]));
+    ordinary=t.ordinaryExit===true;
+    source=t.successorID;after=t.enteredAt;
+  }
+  return null;
+}
 function direct(input,text){
   if(typeof input.prompt!=="string"||!idOK(input.session_id)||!text||text.length>262144||
     input.hook_event_name!=="UserPromptSubmit"||input.tool_name||input.tool_input)return false;
@@ -164,7 +290,7 @@ function direct(input,text){
   }
   return !/^(?:[<>{}\x60#>"«]|войди в смену|stop hook feedback|this is an app-generated|(?:системное|служебное) (?:сообщение|уведомление)|(?:перенос|восстановление|сжатие) контекста|(?:assistant|agent|system|tool)\s*:)/iu.test(text);
 }
-const acceptance=/^(?:(?:да|хорошо|отлично|спасибо|вс[её]|я)[,\s]+)*(?:(?:задачу|работу|поручение|результат|пакет|исправления|[a-zа-яё]{1,6}[-‑]\d+)\s+)?(?:принимаю|принял[аи]?|принят[аоы]?|засчитываю|утверждаю|работа принята|задача закрыта|поручение выполнено|результат принят|всё устраивает|все устраивает|можно закрывать|считаю задачу выполненной|закрываем задачу|закрывай задачу|можно закрывать задачу|accepted|task accepted|i accept)(?:\s+(?:всю работу|работу|задачу|поручение|результат|пакет|исправления|целиком|полностью|[a-zа-яё]{1,6}[-‑]\d+))?(?=$|[\s,.!;:—-])/iu;
+const acceptance=/^(?:(?:да|хорошо|отлично|спасибо|вс[её]|я)[,\s]+)*(?:(?:задачу|работу|поручение|результат|пакет|исправления|[a-zа-яё]{1,6}[-‐‑–—]?\d{1,8})\s+)?(?:принимаю|принял[аи]?|принят[аоы]?|засчитываю|утверждаю|работа принята|задача закрыта|поручение выполнено|результат принят|всё устраивает|все устраивает|можно закрывать|считаю задачу выполненной|закрываем задачу|закрывай задачу|можно закрывать задачу|accepted|task accepted|i accept)(?:\s+(?:всю работу|работу|задачу|поручение|результат|пакет|исправления|целиком|полностью|[a-zа-яё]{1,6}[-‐‑–—]?\d{1,8}))?(?=$|[\s,.!;:—-])/iu;
 function classifyOwner(text){
   const s=normal(text);
   // A quoted instruction, a question or a conditional approval is not acceptance.
@@ -173,74 +299,157 @@ function classifyOwner(text){
   const question=s[first.length]==="?";
   const tag=taskTag(s);
   const a=acceptance.exec(s);
-  const stop=/^(?:(?:я|да|вс[её])[, ]+)?(?:отменяю|отмени|отмена|прекрати|останови|стоп|cancel|stop)(?:\s+(?:(?:эту|это|текущую|текущее)\s+)?(?:задачу|поручение|работу|задание|вс[её]|task|[a-zа-яё]{1,6}[-‑]\d+))?[.! ]*$/iu.test(s);
-  if(stop)return {kind:"cancel",tag};
+  const stop=/^(?:(?:я|да|вс[её])[, ]+)?(?:отменяю|отмени|отмена|прекрати|останови|стоп|cancel|stop)(?:\s+(?:(?:эту|это|текущую|текущее)\s+)?(?:задачу|поручение|работу|задание|вс[её]|task|[a-zа-яё]{1,6}[-‐‑–—]?\d{1,8}))?[.! ]*$/iu.test(s);
+  if(stop)return scopes(s).length>1?{kind:"uncertain"}:{kind:"cancel",tag:taskTag(s)};
   if(a&&!question&&!veto.test(first)&&!/[?]/u.test(a[0])){
+    const addressed=scopes(a[0]);
+    if(addressed.length>1)return {kind:"uncertain"};
     const rest=s.slice(a[0].length).replace(/^[\s.,!;:—-]+/u,"").replace(/^откатывать не нужно[.!,; ]*/u,"");
-    if(/^(?:но|если|кроме|частично|после|за исключением|с условием|при условии|пока|первую|вторую|только|не |ли |или |когда )/iu.test(rest))return {kind:"keep"};
+    if(/^(?:но|если|кроме|частично|после|за исключением|с условием|при условии|пока|первую|вторую|только|не|ли|или|когда)(?=$|[\s,.:;!?])/iu.test(rest))return {kind:"keep"};
     if(rest&&!fresh(rest)&&! /^(?:спасибо|ок|хорошо|молодец|вс[её]|отлично|дальше не надо|можно закрыть)[.! ]*$/u.test(rest))
       return {kind:"uncertain"};
-    return {kind:"accept",tag,next:fresh(rest)?rest:""};
+    return {kind:"accept",tag:addressed[0]??"",next:fresh(rest)?rest:""};
   }
   if(question||veto.test(first)||/^(?:продолж|додел|доработ|поправ|уточн|дополни|повтор|передел|ещ[её]|вернись|проверь (?:ещ[её]|снова)|правк|в (?:этом|том же)|по (?:этому|тому же)|как |где |почему |что |да[,.! ]*$|ок[.! ]*$|спасибо|continue|fix this|resume)/iu.test(s))
     return {kind:"keep"};
-  if(fresh(s))return {kind:"request",next:s,tag};
+  const body=s.replace(/^[a-zа-яё]{1,6}[-‐‑–—]?\d{1,8}[\s.:—-]+/iu,"");
+  if(fresh(body))return {kind:"request",next:s,tag};
   return {kind:"keep"};
 }
-function fresh(s){
+function fresh(raw){
+  const s=raw.replace(/^(?:(?:а |и )?(?:теперь|дальше|затем|ещ[её] отдельно|отдельно|следом|давай|пожалуйста|надо|нужно|прошу|сейчас)[, ]+)+/iu,"");
+  const t=s;
   if(!s||/^(?:исправь|сделай|проверь|добавь|закончи|измени|поменяй|обнови)\s+(?:это|его|е[её]|их|там|тут|здесь|в н[её]м|в ней|в этом|в том же|снова|ещ[её]|только|те же|замечани|опечат|ошибк|предыдущ|остальн|так же|то же|также|как |правк)/iu.test(s))return false;
-  const t=s.replace(/^(?:(?:а |и )?(?:теперь|дальше|затем|ещ[её] отдельно|отдельно|следом|давай|пожалуйста|надо|нужно|прошу|сейчас)[, ]+)+/iu,"");
   if(/^(?:новая задача|новое поручение|следующ(?:ая задача|ее поручение)|другая задача|другое поручение|next task|new task)[\s:—-]+(?!повтор|продолж|уточн|поправ|заново|то же|снова|тот же|ещ[её]|в том же)[\p{L}\p{N}]/iu.test(t))return true;
   return /^(?:сделай|создай|подготовь|настрой|проверь|разберись|добавь|напиши|построй|подключи|перенеси|исправь|собери|открой|почини|проведи|внедри|разработай|составь|поставь|найди|установи|реализуй|обнови|сверь|разбери|запусти|обработай|сними|отрендери|смонтируй|начни|сравни|удали|выгрузи|приступи|перейди|сделать|собрать|проверить|подготовить|настроить|реализовать|create|build|implement|prepare|check|install|write|add|start)\s+[\p{L}\p{N}«"\/]/iu.test(t);
 }
-function ownerEvent(db,line,input,version){
+// Old charge() reserved a package and recorded the first spend without an
+// owner-prompt row. A charge proves existence by that time, not creation at
+// that time. Read only the current generation inside the existing transaction.
+function inheritedCharge(db,line,pkg,state){
+  if(!pkg||state||pkg.line!==line||!idOK(pkg.owner)||!/^[a-f0-9]{24}$/.test(pkg.id)||
+     ![1,2].includes(pkg.risk)||!idOK(pkg.version)||pkg.version==="pending")return null;
+  // A partial modern record must not take the legacy path.
+  if(db.prepare("SELECT 1 FROM task_history WHERE id=?").get(pkg.id)||
+     db.prepare("SELECT 1 FROM owner_clients WHERE package=?").get(pkg.id)||
+     db.prepare("SELECT 1 FROM owner_receipts WHERE successor=?").get(pkg.id)||
+     db.prepare("SELECT 1 FROM task_log WHERE package=? AND kind='begin'").get(pkg.id))return null;
+  if(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='task_history_v1'").get()&&
+     db.prepare("SELECT 1 FROM task_history_v1 WHERE id=?").get(pkg.id))return null;
+  const rows=db.prepare("SELECT a.id,a.line,a.role,a.extra,a.version,a.created,p.owner FROM calls a "+
+    "JOIN packages p ON p.id=a.package JOIN current c ON c.package=p.id AND c.line=p.line "+
+    "WHERE p.line=? AND p.id=? AND p.owner=? ORDER BY a.created,a.id").all(line,pkg.id,pkg.owner);
+  const primary=rows.filter(r=>r.extra===0);
+  if(!primary.length||primary.length>pkg.risk||new Set(primary.map(r=>r.role)).size!==primary.length)return null;
+  const first=primary[0];
+  if(rows.some(r=>r.line!==line||r.owner!==pkg.owner||!idOK(r.id)||!validMillis(r.created)||
+     r.created<first.created||![0,1].includes(r.extra)||!roles.slice(0,pkg.risk).includes(r.role)||
+     (r.extra===0&&r.version!==pkg.version)))return null;
+  return {at:first.created,owner:pkg.owner,call:first.id,package:pkg.id};
+}
+
+function ownerEvent(db,line,input,version,root,expected,adapter){
   const text=typeof input.prompt==="string"?input.prompt.trim():"";
   if(!direct(input,normal(text)))return;
-  const native=input.turn_id||input.prompt_id||input.message_id||input.tool_use_id;
-  const pkg=current(db,line);
-  const event=native||hashEvent(JSON.stringify([input.session_id,text,pkg?.id??""]));
-  if(!idOK(event))return;
-  if(!db.prepare("INSERT OR IGNORE INTO events VALUES(?,?)").run(line,event).changes)return;
+  const ids=eventAddress(input);
+  const client=eventClient(input,adapter);
+  const event=primaryEvent(input,client);
+  if(!ids||!event||!ids.includes(event))return;
+  const pkg=current(db,line),prior=pkg?.id??"",stamp=Date.now();
+  const state=db.prepare("SELECT tag,created FROM task_history WHERE line=? AND id=?").get(line,prior);
+  const digest=hashEvent(normal(text));
+  const seen=ids.some(id=>db.prepare("SELECT 1 FROM events WHERE line=? AND id=?").get(line,id)||
+    db.prepare("SELECT 1 FROM owner_aliases WHERE line=? AND alias=?").get(line,id));
+  const first=db.prepare("INSERT OR IGNORE INTO events VALUES(?,?)").run(line,event).changes;
+  const claim=db.prepare("INSERT OR IGNORE INTO owner_aliases VALUES(?,?,?)");
+  for(const id of ids)claim.run(line,id,event);
+  if(!first)return;
+  let action=classifyOwner(text);
+  const target=action.tag??"";
+  function note(kind,next=null){
+    db.prepare("INSERT INTO owner_receipts VALUES(?,?,?,?,?,?,?,?)")
+      .run(line,event,input.session_id,prior,target,digest,kind,next);
+    if(kind!=="keep")db.prepare("INSERT INTO task_log VALUES(?,?,?,?,?,?)")
+      .run(line,event,prior||next||"",kind,digest,stamp);
+  }
+  if(seen)return note("replay");
+  const pending=db.prepare("SELECT * FROM owner_questions WHERE line=?").get(line);
+  if(pending)db.prepare("DELETE FROM owner_questions WHERE line=?").run(line);
+  if(prior!==expected||!matchesGeneration(input,prior,line))return note("ambiguous");
   const permission=/^Разрешаю одну дополнительную ревизию ([a-f0-9]{24}) (challenge|blind)$/i.exec(text);
+  const currentAnswer=confirmsCurrent(text);
+  if(!pending&&!currentAnswer&&action.kind==="keep"&&!permission)return note("keep");
+  const createdBy=db.prepare("SELECT client FROM owner_clients WHERE line=? AND package=?").get(line,prior);
+  if(createdBy&&client!==createdBy.client)return note("ambiguous");
+  const inherited=inheritedCharge(db,line,pkg,state);
+  const existedBy=state?state.created:inherited?.at;
+  const route=pkg?recipient(root,pkg,client,existedBy):null;
+  const local=route?.session===input.session_id;
+  if(!pending&&currentAnswer&&inherited&&local&&route.transferred&&route.ordinary&&!pkg.closed){
+    // No implicit tag and no compound grant. Accept only the current result.
+    action={kind:"accept",confirmed:true};
+  }else if(pending&&currentAnswer){
+    if(!local||!pkg||pkg.closed||pending.package!==prior||pending.session!==input.session_id||
+       pending.client!==client||pending.route!==route.key||pending.event===event||
+       stamp<pending.created||stamp-pending.created>900000)return note("ambiguous");
+    action={kind:"accept",confirmed:true};
+  }
+  if(action.kind==="keep"&&!permission)return note("keep");
+  if(action.kind==="uncertain")return note("ambiguous");
+  const terminal=action.kind==="accept"||action.kind==="cancel";
+  const request=action.next;
+  const fingerprint=request?hashEvent(request.replace(/[\s.!]+$/gu,"")):"";
+  const known=db.prepare("SELECT coalesce(r.session,p.owner) AS session FROM task_log t "+
+    "LEFT JOIN owner_receipts r ON r.line=t.line AND r.event=t.event "+
+    "LEFT JOIN packages p ON p.line=t.line AND p.id=t.package "+
+    "WHERE t.line=? AND t.digest=? AND t.kind IN ('accept','cancel') ORDER BY t.rowid DESC LIMIT 1").get(line,digest);
+  const sameSender=!pkg||input.session_id===pkg.owner;
+  if(pkg&&terminal&&known&&!local)return note("replay");
+  if(pkg&&(!pkg.closed||terminal||permission)&&!local)return note("ambiguous");
   if(permission){
     if(pkg?.id===permission[1]&&!pkg.closed&&version!=="unversioned"&&pkg.version!=="pending")
       db.prepare("UPDATE packages SET approval=?,approval_version=?,until_ms=? WHERE id=?")
         .run(permission[2].toLowerCase(),version,Date.now()+900000,pkg.id);
-    return;
+    return note("permission");
   }
-  const action=classifyOwner(text), prior=pkg?.id??"";
-  const state=db.prepare("SELECT * FROM task_history WHERE line=? AND id=?").get(line,prior);
-  const stamp=Date.now();
-  function note(kind,id=prior){
-    db.prepare("INSERT INTO task_log VALUES(?,?,?,?,?,?)").run(line,event,id,kind,hashEvent(normal(text)),stamp);
-  }
-  const scoped=action.tag&&state?.tag&&action.tag!==state.tag;
-  if(action.kind==="keep")return;
-  if(action.kind==="uncertain"||(scoped&&action.kind!=="request")){
-    note("ambiguous");return;
-  }
-  const next=action.next;
-  const fingerprint=next?hashEvent(next.replace(/[\s.!]+$/gu,"")):"";
-  // A repeated handoff or a re-delivered instruction cannot consume the next task.
-  if(next&&db.prepare("SELECT 1 FROM task_history WHERE line=? AND fingerprint=?").get(line,fingerprint)){
-    note("replay");return;
-  }
-  if(pkg&&!pkg.closed){
-    if(action.kind!=="accept"&&action.kind!=="cancel"){
-      note(scoped||/^нов(?:ое поручение|ая задача)/iu.test(text)?"ambiguous":"continue");return;
+  if(terminal){
+    if(!pkg||pkg.closed)return note("ambiguous");
+    if(target&&(!state?.tag||taskTag(state.tag)!==target))return note("ambiguous");
+    if(request&&taskTag(request)&&taskTag(request)===taskTag(state?.tag??""))
+      return note("ambiguous");
+    // A native event in the sole verified successor after this task began
+    // can acknowledge this generation. Untrusted target fields cannot.
+    const handoff=local&&route.transferred&&route.ordinary&&(!createdBy||createdBy.client===client);
+    if(known&&!action.confirmed&&!handoff&&(!target||known.session!==input.session_id||!sameSender)){
+      if(action.kind==="accept"&&!request&&!target){
+        db.prepare("INSERT INTO owner_questions VALUES(?,?,?,?,?,?,?)")
+          .run(line,prior,input.session_id,client,route.key,event,stamp);
+        note("ambiguous");return clarification;
+      }
+      return note("ambiguous");
     }
-    db.prepare("UPDATE packages SET closed=1,approval=NULL,approval_version=NULL,until_ms=NULL WHERE id=? AND line=?").run(prior,line);
-    note(action.kind);
+  }else if(pkg&&!pkg.closed){
+    return note("continue");
   }
-  if(!next)return;
-  const tag=taskTag(next);
-  if(tag&&state?.tag===tag)return;
+  if(request&&scopes(request).length>1)return note("ambiguous");
+  if(request&&pkg?.closed&&!local&&db.prepare("SELECT 1 FROM task_history WHERE line=? AND fingerprint=?").get(line,fingerprint))
+    return note("ambiguous");
+  if(pkg&&(terminal||permission||local)){
+    const live=recipient(root,pkg,client,existedBy);
+    if(!live||live.session!==input.session_id||live.key!==route.key)return note("ambiguous");
+  }
+  if(terminal){
+    const changed=db.prepare("UPDATE packages SET closed=1,approval=NULL,approval_version=NULL,until_ms=NULL WHERE id=? AND line=? AND closed=0")
+      .run(prior,line).changes;
+    if(changed!==1)throw Error("stale task");
+  }
+  if(!request)return note(action.kind);
   const id=token();
-  // Delay risk evaluation until the actual batch of changed files is available.
   db.prepare("INSERT INTO packages(id,line,owner,risk,version) VALUES(?,?,?,?,?)").run(id,line,input.session_id,0,"pending");
-  db.prepare("INSERT INTO task_history VALUES(?,?,?,?,?,?,?)").run(line,id,prior,fingerprint,event,tag,stamp);
+  db.prepare("INSERT INTO task_history VALUES(?,?,?,?,?,?,?)").run(line,id,prior,fingerprint,event,taskTag(request),stamp);
+  db.prepare("INSERT INTO owner_clients VALUES(?,?,?)").run(line,id,client);
   db.prepare("INSERT INTO current VALUES(?,?) ON CONFLICT(line) DO UPDATE SET package=excluded.package").run(line,id);
-  if(!pkg||pkg.closed)note("begin",id);
+  note(terminal?action.kind:"begin",id);
 }
 
 function charge(db,line,input,risk,version,kind){
@@ -283,7 +492,7 @@ function charge(db,line,input,risk,version,kind){
 
 // This function never starts a model. A denial is an explicit protocol reply.
 // The caller supplies the registered line, never a value from tool_input.
-export function reviewEvent(input,line,root) {
+export function reviewEvent(input,line,root,adapter,notice) {
   const event=input.hook_event_name;
   const name=actionName(input);
   const pre=event==="PreToolUse" && (create.has(name)||resume.has(name)||bulk.has(name));
@@ -297,14 +506,16 @@ export function reviewEvent(input,line,root) {
     const version=pre || /^Разрешаю одну дополнительную ревизию/iu.test(input.prompt??"") ? snapshot(root) : "";
     // Repeated calls take the original role ceiling. A different branch or
     // narrower later diff must not buy another round.
-    const snapshotID=pre&&!nested(input)?transaction(db=>current(db,line)):null;
+    const snapshotID=(owner||pre&&!nested(input))?transaction(db=>current(db,line)):null;
     const risk=pre&&!nested(input)&&(!snapshotID||snapshotID.version==="pending")?packageRisk(root):null;
     if(pre && risk!==null && snapshot(root)!==version)return deny("Во время оценки изменился коммит. Сверь версию пакета.");
-    return transaction(db=>{
+    const result=transaction(db=>{
       if(pre&&!nested(input)&&current(db,line)?.id!==snapshotID?.id)
         return deny("Во время оценки сменилось поручение. Сверь исходное сообщение.");
-      return pre?charge(db,line,input,risk,version,name):ownerEvent(db,line,input,version);
+      return pre?charge(db,line,input,risk,version,name):ownerEvent(db,line,input,version,root,snapshotID?.id??"",adapter);
     })??null;
+    if(owner&&typeof result==="string"){notice?.(result);return null;}
+    return result;
   }catch{return pre?deny(failed):null;}
 }
 
@@ -356,13 +567,13 @@ export function reviewStatus(line){
     const state=pkg?db.prepare("SELECT previous,created FROM task_history WHERE line=? AND id=?").get(line,pkg.id):null;
     const last=pkg?db.prepare("SELECT kind FROM task_log WHERE line=? AND package=? ORDER BY rowid DESC LIMIT 1").get(line,pkg.id):null;
     const roles=pkg?db.prepare("SELECT role,extra,created FROM calls WHERE package=? ORDER BY rowid").all(pkg.id):[];
-    return {package:pkg?.id??null,previous:state?.previous||null,pending:pkg?.version==="pending"&&!pkg.closed,boundary:last?.kind??null,risk:pkg?.risk,closed:Boolean(pkg?.closed),roles,
+    return {package:pkg?.id??null,session:pkg?.owner??null,previous:state?.previous||null,pending:pkg?.version==="pending"&&!pkg.closed,boundary:last?.kind??null,risk:pkg?.risk,closed:Boolean(pkg?.closed),roles,
       total:db.prepare("SELECT COUNT(*) AS n FROM calls WHERE line=?").get(line).n};
   });
 }
 
 // Keep the hook synchronous. Unrelated tools perform no Git or SQLite I/O.
-export function budgetHook(input) {
+export function budgetHook(input,adapter,notice) {
   const kind=actionName(input);
   const event=input.hook_event_name;
   const launch=event==="PreToolUse" && (create.has(kind)||resume.has(kind)||bulk.has(kind));
@@ -371,7 +582,7 @@ export function budgetHook(input) {
   try {
     const root=reviewRoot(input.cwd);
     if(!root)return launch && (!input.cwd||!existsSync(input.cwd)) ? deny(failed) : null;
-    return reviewEvent(input,lineId(root),root);
+    return reviewEvent(input,lineId(root),root,adapter,notice);
   }catch{return launch?deny(failed):null;}
 }
 

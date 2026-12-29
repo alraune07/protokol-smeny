@@ -1734,7 +1734,7 @@ export default {
       return запись.id;
     };
     const новыйНомер = () => "prompt_" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
-    const новыйХод = (sid) => записатьХод(sid, { id: новыйНомер(), сообщение: "" });
+    const новыйХод = (sid) => {const id=новыйНомер(); записатьХод(sid, { id, сообщение: "" });return id;};
 
     /** Пересобрать стенограмму: сообщения окна + ранняя история, ушедшая из окна при сжатии (сохраняется). */
     const собратьСтенограмму = async (sid, сообщения) => {
@@ -1851,7 +1851,9 @@ export default {
     } catch {}
 
     const выполнить = async (событие, значение, вход, допСреда) => {
-      if(событие==="PostToolUse"||событие==="UserPromptSubmit")переходСмены?.research?.(вход);
+      if(событие==="PostToolUse")переходСмены?.research?.(вход);
+      if(событие==="UserPromptSubmit"&&КОРНИ.get(вход.session_id)?.агент===false)
+        переходСмены?.research?.(вход,text=>положитьРазово(вход.session_id,text));
       if(событие==="PreToolUse"){
         const why=переходСмены?.protect(вход) || (await переходСмены?.retired?.(вход.session_id,false,вход) ? "Сверь штатную передачу и действующее окно." : null);
         if(why)return [{код:0,stdout:JSON.stringify({hookSpecificOutput:{hookEventName:"PreToolUse",permissionDecision:"deny",permissionDecisionReason:why}}),stderr:"",мс:0,хук:{команда:"protocol-transition-state"}}];
@@ -1862,7 +1864,7 @@ export default {
       const порогОкна = модель?.порог ?? порогСжатия;
       const средаПорога = { REDAKTUM_POROG_SZHATIYA: String(порогОкна), SONENTIS_POROG_SZHATIYA: String(порогОкна) };
       // prompt_id — общий для всех хуков хода, как у Claude Code; без него сверка конца хода мертва (см. номерХода)
-      вход = { ...вход, порогOpenCode: порогОкна, окноOpenCode: модель?.окно, prompt_id: await номерХода(String(вход?.session_id ?? "")) };
+      вход = { ...вход, порогOpenCode: порогОкна, окноOpenCode: модель?.окно, prompt_id: вход.prompt_id ?? await номерХода(String(вход?.session_id ?? "")) };
       const итоги = (await Promise.all(хуки.map((х) => запуститьХук(папка, х, вход, { ...средаПорога, ...допСреда })))).map((р, i) => ({ ...р, хук: хуки[i] }));
       лог(событие, {
         sid: хвост(вход.session_id),
@@ -2062,7 +2064,7 @@ export default {
     // ── Слово владельца: сперва старт окна (как у Claude — до первого слова), затем UserPromptSubmit ────────────
     await хук("session", "prompt", async (event) => {
       try {
-        новыйХод(String(event.sessionID ?? "")); // новое слово владельца — новый ход и новый prompt_id
+        const idХода=новыйХод(String(event.sessionID ?? "")); // новое слово владельца — новый ход и новый prompt_id
         const sid = event.sessionID;
         const к = await корень(sid);
         if (к.агент) return;
@@ -2071,7 +2073,7 @@ export default {
         const п = event.prompt;
         const текст = typeof п === "string" ? п : String(п?.text ?? "");
         const путь = await стенограмма(sid);
-        const итоги = await выполнить("UserPromptSubmit", undefined, { ...основаВхода(sid, "UserPromptSubmit", путь), prompt: текст });
+        const итоги = await выполнить("UserPromptSubmit", undefined, { ...основаВхода(sid, "UserPromptSubmit", путь), prompt: текст, prompt_id:idХода });
         for (const р of итоги) {
           // OpenCode не даёт хуку prompt остановить или стереть сообщение (справка: «do not expose a typed rejection API»):
           // отказ хука модель получает припиской к следующему запросу.
