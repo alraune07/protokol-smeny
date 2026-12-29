@@ -33,7 +33,7 @@ const send=(d,text,extras={})=>budgetHook({cwd:d,session_id:'owner',turn_id:rand
 const status=d=>reviewStatus(lineId(d));
 const count=d=>db(q=>q.prepare('SELECT count(*) n FROM packages WHERE line=?').get(lineId(d)).n);
 const baseTask='Новое поручение: К-100. Собери отчёт';
-const open=(d,text=baseTask)=>{send(d,text);if(text!==baseTask&&!text.startsWith('К100'))chooseNew(d,'owner');const id=status(d).package;assert.ok(id);return id};
+const open=(d,text=baseTask)=>{send(d,text);chooseNew(d,'owner');const id=status(d).package;assert.ok(id);return id};
 function unchanged(d,id,n=1){
  const s=status(d);
  assert.equal(s.package,id,'recipient changed');
@@ -79,7 +79,7 @@ test('event alias preserved across new turn',()=>{
 });
 test('wrong generation cannot close current even for matching task number',()=>{
  const d=fixture();const first=open(d);send(d,'К-100 принимаю');assert.ok(status(d).closed);
- send(d,'Новое поручение: К-101. Подготовь договор');
+ send(d,'Новое поручение: К-101. Подготовь договор');chooseNew(d,'owner');
  const id=status(d).package;
  send(d,'Принимаю К-101',{target_package_id:first});unchanged(d,id,2);
 });
@@ -88,7 +88,7 @@ test('reject unproven session for bare command before any handoff',()=>{
 });
 test('matched tag plus separate next instruction',()=>{
  const d=fixture();const id=open(d);
- send(d,'Да, принимаю К-100. К-101. Подготовь отчёт');
+ send(d,'Да, принимаю К-100. К-101. Подготовь отчёт');chooseNew(d,'owner');
  assert.equal(status(d).previous,id);assert.equal(count(d),2);
 });
 test('old nested or synthetic prompts do not grant any authority',()=>{
@@ -139,7 +139,7 @@ test('unknown, cancelled, incomplete or duplicated transfer cannot authorize a d
 test('old bare acknowledgement replayed inside a new owner window',()=>{
  const d=fixture();open(d);send(d,'Принимаю');
  send(d,'Собери новую таблицу',{session_id:'other'});assert.equal(count(d),1);
- send(d,'К-102. Собери новую таблицу');
+ send(d,'К-102. Собери новую таблицу');chooseNew(d,'owner');
  const id=status(d).package;assert.equal(count(d),2);
  send(d,'Принимаю',{session_id:'other'});unchanged(d,id,2);
 });
@@ -169,19 +169,19 @@ test('a later envelope cannot launder an old event by changing its alias',()=>{
  send(d,'Стоп К-100',{original_turn_id:old,turn_id:late});unchanged(d,id);
  send(d,'Принимаю',{source_event_id:late});unchanged(d,id);
 });
-test('terminal action and successor creation roll back together on SQL failure',()=>{
+test('terminal action and pending proposal roll back together on SQL failure',()=>{
  const d=fixture(),id=open(d);
- db(q=>q.exec("CREATE TRIGGER reject_test BEFORE INSERT ON task_history BEGIN SELECT RAISE(ABORT,'test');END"));
+ db(q=>q.exec("CREATE TRIGGER reject_test BEFORE INSERT ON pending_work BEGIN SELECT RAISE(ABORT,'test');END"));
  const turn=randomUUID();
  try{send(d,'Принимаю. К-101. Подготовь договор',{turn_id:turn});unchanged(d,id);}
  finally{db(q=>q.exec('DROP TRIGGER reject_test'))}
- send(d,'Принимаю. К-101. Подготовь договор',{turn_id:turn});
+ send(d,'Принимаю. К-101. Подготовь договор',{turn_id:turn});chooseNew(d,'owner');
  assert.equal(status(d).previous,id);assert.equal(count(d),2);
 });
 test('scope is separate for each clause and legacy untagged packages have no implicit target',()=>{
  const d=fixture(),id=open(d,'К100. Подготовь отчёт');
  send(d,'Принимаю К-098. Подготовь новую задачу К-100');unchanged(d,id);
- send(d,'Да, принимаю К100. Новая задача — К-101. Подготовь отчёт');
+ send(d,'Да, принимаю К100. Новая задача — К-101. Подготовь отчёт');chooseNew(d,'owner');
  const next=status(d).package;assert.equal(status(d).previous,id);
  send(d,'Отмени К100');unchanged(d,next,2);
  send(d,'Отмени К-101');assert.ok(status(d).closed);

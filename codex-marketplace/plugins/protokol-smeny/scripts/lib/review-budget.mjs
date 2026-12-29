@@ -321,9 +321,8 @@ function classifyOwner(text){
   if(question||veto.test(first)||a)return {kind:"uncertain"};
   return {kind:"request",tag,next:heading(s)};
 }
-// Only an explicit object address in the owner's heading can register named
-// work. No inference from verbs, shared words, filenames, prompt hashes or
-// turn IDs. Inline references constrain a target but cannot create one.
+// A heading is optional metadata. Even a well-formed new reference is
+// only a proposal. A separate owner choice is required before spending.
 const declaration=/^(?:новая задача|новое(?: [\p{L}]{1,40})? поручение|следующ(?:ая задача|ее поручение)|другая задача|другое поручение|next task|new task)[\s:—-]+(?!повтор|продолж|уточн|поправ|заново|то же|снова|тот же|ещ[её]|в том же)/iu;
 function heading(text){
   const prefix=declaration.exec(text);
@@ -408,10 +407,14 @@ function ask(db,line,pkg,input,client,route,version,risk,role){
 }
 const answerPattern=/^(?:Продолжение · )?1-([a-f0-9]{16})$|^(?:Отдельное дело · )?2-([a-f0-9]{16})$/u;
 function registerWork(db,line,session,client,prior,tag,proposal,event,digest,stamp){
+  // Only the recorded decision for this exact proposal can mint an identity.
+  const decision=db.prepare("SELECT 1 FROM work_answers WHERE line=? AND event=? AND proposal=? AND decision='new'")
+    .get(line,event,proposal);
+  if(!decision||proposal===event)throw Error("unconfirmed assignment");
   const id=token();
   db.prepare("INSERT INTO packages(id,line,owner,risk,version) VALUES(?,?,?,?,?)").run(id,line,session,0,"pending");
   db.prepare("INSERT INTO assignments VALUES(?,?,?,?,?,?,?,?)")
-    .run(line,id,tag||null,client,prior,proposal,event,proposal===event?"named":"choice");
+    .run(line,id,tag||null,client,prior,proposal,event,"choice");
   db.prepare("INSERT INTO task_history VALUES(?,?,?,?,?,?,?)")
     .run(line,id,prior,digest,proposal,tag,stamp);
   db.prepare("INSERT INTO owner_clients VALUES(?,?,?)").run(line,id,client);
@@ -591,9 +594,9 @@ function ownerEvent(db,line,input,version,root,adapter){
     else if(kind==="ambiguous"||kind==="continue"||kind==="permission")
       focus(db,line,session,event,subject,kind==="ambiguous");
     db.prepare("INSERT INTO owner_receipts VALUES(?,?,?,?,?,?,?,?)")
-      .run(line,event,session,prior,target,digest,kind,next);
+      .run(line,event,session,prior,kind==="unbound"?(action.next||""):target,digest,kind,next);
     if(kind!=="keep")db.prepare("INSERT INTO task_log VALUES(?,?,?,?,?,?)")
-      .run(line,event,prior||next||"",kind,digest,stamp);
+      .run(line,event,prior||next||"",kind==="unbound"&&action.kind==="accept"?"accept":kind,digest,stamp);
   }
   if(seen)return note("replay");
   if((input.assignment_id!=null&&input.assignment_id!==prior)||!matchesGeneration(input,prior,line))return note("ambiguous");
@@ -606,7 +609,7 @@ function ownerEvent(db,line,input,version,root,adapter){
   if(answer){
     if(!local||!item||!item.nonce||item.nonce!==(answer[1]??answer[2])||item.client!==client||
        item.prior!==prior||item.route!==route.key||item.version!==version||!validMillis(item.asked)||
-       stamp-item.asked>=lifetime||item.event===event)return note("replay");
+       stamp<item.asked||stamp-item.asked>=lifetime||item.event===event)return note("replay");
     const proposal=db.prepare("SELECT * FROM owner_receipts WHERE line=? AND event=?").get(line,item.event);
     if(!proposal||proposal.session!==session||proposal.generation!==prior||proposal.digest!==item.digest||
        proposal.outcome!=="unbound"||proposal.successor)return note("ambiguous");
@@ -663,11 +666,6 @@ function ownerEvent(db,line,input,version,root,adapter){
     if(ref.tag&&!tag)return note("ambiguous");
     const used=db.prepare("SELECT COUNT(*) AS n FROM calls WHERE line=? AND package=? AND extra=0").get(line,prior).n;
     if(!tag&&!state?.previous&&!state?.tag&&used<pkg.risk)return note("continue");
-    // A confirmed new choice preserves the previous package and its calls.
-    // No implicit acceptance of the predecessor and no rotation on delivery.
-    db.prepare("INSERT INTO pending_work(line,session,client,prior,event,digest,route) VALUES(?,?,?,?,?,?,?)")
-      .run(line,session,client,prior,event,digest,route.key);
-    return note("unbound");
   }
   if(pkg?.closed&&!state&&!inherited)return note("ambiguous");
   const live=routeFor(db,root,line,pkg,client);
@@ -678,14 +676,12 @@ function ownerEvent(db,line,input,version,root,adapter){
     if(changed!==1)throw Error("stale task");
     if(!tag)return note(action.kind);
   }
-  if(!tag||pkg&&!state&&!terminal){
-    if(ref.tag&&!tag)return note("ambiguous");
-    db.prepare("INSERT INTO pending_work(line,session,client,prior,event,digest,route) VALUES(?,?,?,?,?,?,?)")
-      .run(line,session,client,prior,event,digest,route.key);
-    return note("unbound");
-  }
-  const id=registerWork(db,line,session,client,prior,tag,event,event,digest,stamp);
-  note(terminal?action.kind:"begin",id);
+  // Initial, open, combined and closed requests share one decision path.
+  // Never infer permission from a label or close an open predecessor here.
+  if(ref.tag&&!tag)return note("ambiguous");
+  db.prepare("INSERT INTO pending_work(line,session,client,prior,event,digest,route) VALUES(?,?,?,?,?,?,?)")
+    .run(line,session,client,prior,event,digest,route.key);
+  return note("unbound");
 }
 
 // Only a previously confirmed assignment can be charged. PreToolUse has
@@ -709,7 +705,8 @@ function charge(db,line,root,input,risk,version,kind,adapter){
   if(blind&&challenge)return deny(failed);
   const requested=blind?"blind":challenge?"challenge":null;
   const followup=resume.has(kind);
-  if(item&&!followup){
+  if(item&&followup)return deny("Сначала определите принадлежность нового запроса.");
+  if(item){
     if(![1,2].includes(risk))return deny("Проверка роли здесь не требуется.");
     return ask(db,line,pkg,input,client,route,version,risk,requested??"challenge");
   }

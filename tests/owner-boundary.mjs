@@ -53,10 +53,10 @@ test('owner accepts, then requests a separate result without a trigger phrase',(
 });
 test('combined confirmation and request; replay with old or fresh envelope',()=>{
  const d=fixture();
- prompt(d,'Новое поручение: А-123. Подготовь отчёт');
+ prompt(d,'Новое поручение: А-123. Подготовь отчёт');chooseNew(d,'owner-session');
  const id=state(d).package;
  const request=event(d,{prompt:'А-123 принимаю, откатывать не нужно. А-124. Разберись точечно с Git проекта.'});
- budgetHook(request);const b=state(d);
+ budgetHook(request);assert.equal(state(d).package,id);chooseNew(d,'owner-session');const b=state(d);
  assert.notEqual(b.package,id);assert.equal(b.previous,id);
  budgetHook(request);
  budgetHook({...request,turn_id:randomUUID(),session_id:'receiver'});
@@ -114,6 +114,7 @@ test('project-specific ownership and history survive window change',()=>{
    readCall:'read',readComplete:'read',ordinaryExit:true,firstResultID:'first',
    exitAt:Date.now(),createdAtVerified:Date.now(),enteredAt:Date.now(),readHandoff:'a'.repeat(64),firstToolClaimedAt:Date.now(),firstResultAt:Date.now()}));
  prompt(d,'Принимаю. Н-8. Составь план нового фильма',{session_id:'handoff'});
+ assert.equal(state(d).package,id);chooseNew(d,'handoff');
  assert.notEqual(state(d).package,id);assert.equal(state(other).package,id2);
  assert.equal(state(other).closed,false);
  const db=new DatabaseSync(join(temp,'.config/protokol-smeny/review-budget.sqlite'),{readOnly:true});
@@ -148,7 +149,7 @@ test('legacy package migration keeps the historic id and calls',()=>{
  assert.ok(blocked(budgetHook(launch(d))));
  prompt(d,'Работа принята. Н-8. Подготовь договор');
  assert.equal(state(d).package,'legacy');assert.equal(state(d).closed,false);
- prompt(d,'Работа принята. Н-8. Подготовь договор',{session_id:'old'});
+ prompt(d,'Работа принята. Н-8. Подготовь договор',{session_id:'old'});chooseNew(d,'old');
  assert.equal(state(d).previous,'legacy');assert.equal(state(d).total,1);
 });
 

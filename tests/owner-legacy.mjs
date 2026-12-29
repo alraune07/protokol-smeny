@@ -206,11 +206,11 @@ for(const c of ['codex','claude','opencode']){
   test(c+' '+end+' preserves the closed task and actual spend for later edits',async()=>{
    const d=root(),s=sid(c),other=root(),turn=randomUUID();
    const post=(text,extra={})=>budgetHook({...envelope(c,d,s,text),...extra},c);
-   say(c,d,s,'К-100. Подготовь отчёт',turn);
+   say(c,d,s,'К-100. Подготовь отчёт',turn);chooseNew(d,s,c);
    assert.equal(launch(d,s,'challenge'),null);assert.equal(launch(d,s,'blind'),null);
    const id=status(d).package;
    assert.equal(launch(d,s,'challenge')?.hookSpecificOutput?.permissionDecision,'deny');
-   say(c,other,s,'К-101. Подготовь договор');
+   say(c,other,s,'К-101. Подготовь договор');chooseNew(other,s,c);
    const neighbor=inspect(other);
    post('К-101. Подготовь другой документ');
    post('К-100 принимаю. Исправь заголовок К-100');
@@ -240,7 +240,7 @@ for(const c of ['codex','claude','opencode']){
    for(const role of ['challenge','blind'])
      assert.equal(launch(d,s,role)?.hookSpecificOutput?.permissionDecision,'deny');
    assert.deepEqual(inspect(d),saved);
-   post('К-101. Подготовь другой документ');
+   post('К-101. Подготовь другой документ');chooseNew(d,s,c);
    const next=status(d);assert.notEqual(next.package,id);assert.equal(next.previous,id);
    assert.equal(next.pending,true);assert.deepEqual(inspect(d).calls,saved.calls);
    post('К-101 принимаю');
@@ -267,7 +267,7 @@ for(const c of ['codex','claude','opencode']){
  });
  if(c!=='claude')test(c+' confirmed receiver retains the closed task after transfer',async()=>{
   const d=root(),src=sid(c),dst=sid(c);
-  say(c,d,src,'К-100. Подготовь отчёт');
+  say(c,d,src,'К-100. Подготовь отчёт');chooseNew(d,src,c);
   assert.equal(launch(d,src,'challenge'),null);
   say(c,d,src,'К-100 принимаю');
   const before=inspect(d);assert.equal(before.pkg.closed,1);
@@ -275,7 +275,7 @@ for(const c of ['codex','claude','opencode']){
   say(c,d,dst,'К-100. Подготовь заголовок');
   say(c,d,src,'К-101. Создай каталог');
   assert.deepEqual(inspect(d),before);
-  say(c,d,dst,'К-101. Создай каталог');
+  say(c,d,dst,'К-101. Создай каталог');chooseNew(d,dst,c);
   assert.equal(status(d).previous,before.pkg.id);
   assert.deepEqual(inspect(d).calls,before.calls);
  });
@@ -288,7 +288,7 @@ const nextTask='Новое независимое поручение К-101. П�
 const correction='Добавь в отчёт строку с датой';
 const blocked=r=>r?.hookSpecificOutput?.permissionDecision==='deny';
 function finishA(c,d,s){
- say(c,d,s,firstTask);
+ say(c,d,s,firstTask);chooseNew(d,s,c);
  const id=status(d).package;assert.ok(id);
  assert.equal(launch(d,s,'challenge'),null);assert.equal(launch(d,s,'blind'),null);
  say(c,d,s,'К-100 принимаю');
@@ -306,7 +306,7 @@ for(const c of ['codex','claude','opencode']){
  });
  test(c+' independent work in the original window',()=>{
   const d=root(),s=sid(c),id=finishA(c,d,s);
-  say(c,d,s,nextTask);
+  say(c,d,s,nextTask);chooseNew(d,s,c);
   const b=status(d),ok=launch(d,s,'challenge')===null;
   console.log(c,'different',b.package!==id,ok,status(d).total);
   assert.equal(ok,true);assert.notEqual(b.package,id);assert.equal(b.previous,id);
@@ -353,7 +353,7 @@ for(const c of ['codex','claude','opencode']){
    assert.ok(blocked(launch(d,foreign,'challenge')));
    assert.deepEqual(inspect(d),old);
   }
-  say(c,d,s,nextTask);
+  say(c,d,s,nextTask);chooseNew(d,s,c);
   const b=status(d).package;
   assert.notEqual(a,b);
   assert.ok(blocked(launch(d,foreign,'blind')));
@@ -375,7 +375,7 @@ for(const c of ['codex','claude','opencode']){
  });
  test(c+' ambiguous owner event and retry hold the meter only',()=>{
   const d=root(),s=sid(c),turn=randomUUID();
-  say(c,d,s,firstTask);
+  say(c,d,s,firstTask);chooseNew(d,s,c);
   const id=status(d).package;
   say(c,d,s,'К-100. Подготовь материал для К-101',turn);
   assert.ok(blocked(launch(d,s,'challenge')));
@@ -393,6 +393,7 @@ for(const c of ['codex','claude','opencode']){
   const d=root(),s=sid(c),a=finishA(c,d,s),x=envelope(c,d,s,nextTask);
   const old=inspect(d);
   assert.deepEqual(await parallel([[c,x],[c,x],[c,x]]),['ok','ok','ok']);
+  assert.equal(status(d).package,a);chooseNew(d,s,c);
   const b=status(d).package;
   assert.notEqual(a,b);
   const history=inspect(d).history;
@@ -425,6 +426,7 @@ for(const c of ['codex','claude','opencode']){
   assert.notEqual(a,m);
   const event=randomUUID();
   await parallel([C,M].map(d=>[c,envelope(c,d,s,nextTask,event)]));
+  chooseNew(C,s,c);chooseNew(M,s,c);
   const b=status(C).package,n=status(M).package;
   assert.notEqual(b,n);assert.notEqual(b,a);assert.notEqual(n,m);
   assert.equal(status(C).previous,a);assert.equal(status(M).previous,m);
@@ -442,14 +444,14 @@ for(const c of ['codex','claude','opencode']){
   say(c,d,dst,correction);
   assert.equal(status(d).package,a);assert.ok(blocked(launch(d,dst,'blind')));
   say(c,d,src,nextTask);assert.equal(status(d).package,a);
-  say(c,d,dst,nextTask);assert.equal(status(d).previous,a);
+  say(c,d,dst,nextTask);chooseNew(d,dst,c);assert.equal(status(d).previous,a);
   assert.ok(blocked(launch(d,src,'challenge')));
   assert.equal(launch(d,dst,'challenge'),null);
  });
 }
 test('revision changes do not mint work, reset roles, or authorize release',async()=>{
  const d=root(),s=sid('codex');
- say('codex',d,s,firstTask);const a=status(d).package;
+ say('codex',d,s,firstTask);chooseNew(d,s,'codex');const a=status(d).package;
  assert.equal(launch(d,s,'challenge'),null);
  const before=inspect(d);
  writeFileSync(join(temp,'seed.txt'),'after');git('add','--','seed.txt');git('commit','-qm','revision');
@@ -462,20 +464,20 @@ test('revision changes do not mint work, reset roles, or authorize release',asyn
  assert.throws(()=>checkCorrections(temp,rev,updated,new Set(),2));
  assert.deepEqual(inspect(d),before);
  say('codex',d,s,'К-100 принимаю');
- say('codex',d,s,nextTask);assert.equal(status(d).previous,a);
+ say('codex',d,s,nextTask);chooseNew(d,s,'codex');assert.equal(status(d).previous,a);
  assert.equal(launch(d,s,'challenge'),null);
  assert.equal(inspect(d).calls.at(-1).version,updated);
  assert.equal(inspect(d).calls[0].version,rev);
 });
 
 async function roundtrip(c,d,id,post){
- await post(firstTask);
+ await post(firstTask);await post(options1842(d,id,c)[1]);
  const a=status(d).package;assert.ok(a);
  assert.equal(launch(d,id,'challenge'),null);assert.equal(launch(d,id,'blind'),null);
  await post('К-100 принимаю');assert.equal(status(d).closed,true);
  await post(correction);
  assert.equal(status(d).package,a);assert.ok(blocked(launch(d,id,'challenge')));
- await post(nextTask);assert.equal(status(d).previous,a);
+ await post(nextTask);await post(options1842(d,id,c)[1]);assert.equal(status(d).previous,a);
  assert.equal(launch(d,id,'challenge'),null);assert.equal(status(d).total,3);
 }
 for(const client of ['codex','claude'])test(client+' installed adapter in a disposable home distinguishes A from B',async()=>{
@@ -524,7 +526,7 @@ test('persisted rows from before work projections preserve identity and costs',(
  say('codex',d,s,correction);
  say('codex',d,s,'К100. Подготовь отчёт с датой');
  assert.ok(blocked(launch(d,s,'challenge')));assert.deepEqual(inspect(d),old);
- say('codex',d,s,nextTask);
+ say('codex',d,s,nextTask);chooseNew(d,s,'codex');
  assert.equal(status(d).previous,a);
  assert.deepEqual(inspect(d).calls,old.calls);
  assert.deepEqual(inspect(d).history.find(row=>row.id===a),old.history[0]);
@@ -541,7 +543,7 @@ test('confirmed scope, not a quoted or fabricated target, controls allocation',(
   'Подготовь отчёт с итогами','К-100. Подготовь приложение','Создай новый титул для К-100']){
   say(c,d,s,words);assert.deepEqual(inspect(d),saved);
  }
- budgetHook(x,c);
+ budgetHook(x,c);chooseNew(d,s,c);
  const b=status(d).package;assert.notEqual(b,a);
  const snapshot=inspect(d);
  budgetHook({...envelope(c,d,s,'К-101 принимаю'),source_event_id:x.turn_id},c);
@@ -551,7 +553,7 @@ test('confirmed scope, not a quoted or fabricated target, controls allocation',(
 
 test('compound edit cannot both close the report and mint a new round',()=>{
  const c='codex',d=root(),id=sid(c);
- say(c,d,id,firstTask);const original=status(d).package;
+ say(c,d,id,firstTask);chooseNew(d,id,c);const original=status(d).package;
  assert.equal(launch(d,id,'challenge'),null);assert.equal(launch(d,id,'blind'),null);
  say(c,d,id,'К-100 принимаю. '+correction);
  assert.equal(status(d).package,original);assert.equal(status(d).total,2);
@@ -559,7 +561,7 @@ test('compound edit cannot both close the report and mint a new round',()=>{
 });
 test('a late reference to A cannot silently acknowledge B',()=>{
  const c='codex',d=root(),id=sid(c);
- finishA(c,d,id);say(c,d,id,nextTask);
+ finishA(c,d,id);say(c,d,id,nextTask);chooseNew(d,id,c);
  const saved=inspect(d);
  say(c,d,id,'Продолжи К-100');
  say(c,d,id,'Результат принимаю');
@@ -593,7 +595,7 @@ for(const c of ['codex','claude','opencode']){
  });
  for(const [i,words] of requests1842.entries())test(c+' independent '+i+' '+words,()=>{
   const d=root(),s=sid(c),a=finishA(c,d,s);
-  say(c,d,s,'Новое независимое поручение К-101. '+words);
+  say(c,d,s,'Новое независимое поручение К-101. '+words);chooseNew(d,s,c);
   const b=status(d),ok=launch(d,s,'challenge')===null;
   console.log(c,'separate',i,b.package!==a,ok,status(d).total);
   assert.ok(ok);assert.equal(b.previous,a);assert.notEqual(b.package,a);
@@ -657,7 +659,7 @@ for(const c of ['codex','claude','opencode']){
   say(c,d,s,ops[0]);say(c,d,s,ops[1]);
   assert.equal(status(d).package,a);assert.deepEqual(inspect(d),saved);
   assert.ok(blocked(launch(d,s,'blind')));
-  assert.equal(rows(d,'work_answers').length,1);
+  assert.equal(rows(d,'work_answers').length,2);
  });
  test(c+' identical independent jobs each have a direct confirmation',()=>{
   const d=root(),s=sid(c),words='Подготовь приложение к нему';
@@ -690,7 +692,7 @@ for(const c of ['codex','claude','opencode']){
   const stale=options1842(d,s,c)[1];
   db(q=>q.prepare('UPDATE pending_work SET asked=asked-900001 WHERE line=?').run(lineId(d)));
   say(c,d,s,stale);assert.equal(status(d).package,a);
-  assert.equal(rows(d,'work_answers').length,0);assert.ok(blocked(launch(d,s,'challenge')));
+  assert.equal(rows(d,'work_answers').length,1);assert.ok(blocked(launch(d,s,'challenge')));
  });
  test(c+' real process race on one decision and one charge',async()=>{
   const d=root(),s=sid(c),a=finishA(c,d,s);
@@ -702,7 +704,7 @@ for(const c of ['codex','claude','opencode']){
   assert.equal(tickets.length,1);
   await contend([1,2].map(()=>({c,input:envelope(c,d,s,tickets[0])})));
   const b=status(d).package;assert.notEqual(a,b);assert.equal(status(d).previous,a);
-  assert.equal(rows(d,'work_answers').length,1);assert.equal(rows(d,'assignments').length,2);
+  assert.equal(rows(d,'work_answers').length,2);assert.equal(rows(d,'assignments').length,2);
   const result=await contend([1,2].map(()=>({c,input:pre(d,s,'challenge')})));
   assert.deepEqual(result.map(x=>x.decision).sort(),['deny','ok']);
   assert.equal(inspect(d).calls.filter(x=>x.package===b).length,1);
@@ -710,7 +712,7 @@ for(const c of ['codex','claude','opencode']){
 }
 test('interrupted dispatch, late receipt and settlement replay stay scoped',()=>{
  const d=root(),c='codex',s=sid(c);
- say(c,d,s,firstTask);const a=status(d).package;
+ say(c,d,s,firstTask);chooseNew(d,s,c);const a=status(d).package;
  const attempt=pre(d,s,'challenge');
  db(q=>q.exec("CREATE TRIGGER test_fail BEFORE INSERT ON dispatch_ledger BEGIN SELECT RAISE(ABORT,'before dispatch');END"));
  try{assert.ok(blocked(budgetHook(attempt,c)));assert.equal(inspect(d).calls.length,0)}
@@ -720,7 +722,7 @@ test('interrupted dispatch, late receipt and settlement replay stay scoped',()=>
  const original=inspect(d).calls;
  assert.ok(blocked(budgetHook(attempt,c)));
  budgetHook({...attempt,hook_event_name:'PostToolUseFailure'},c);
- say(c,d,s,'К-100 принимаю');say(c,d,s,nextTask);const b=status(d).package;
+ say(c,d,s,'К-100 принимаю');say(c,d,s,nextTask);chooseNew(d,s,c);const b=status(d).package;
  const event={...attempt,hook_event_name:'PostToolUse',tool_response:{agent_id:randomUUID()}};
  for(const extra of [{session_id:sid(c)},{tool_use_id:randomUUID()},{assignment_id:b},
    {review_role:'blind'},{tool_input:{name:'blind'}},{cancelled:true},{target_line:'other'},{nonce:randomUUID()},{version:'other'}])
@@ -735,7 +737,7 @@ test('interrupted dispatch, late receipt and settlement replay stay scoped',()=>
  assert.deepEqual(inspect(d).calls,original);
 });
 test('grant nonce, exact role and TTL survive restarts without refund',async()=>{
- const d=root(),c='codex',s=sid(c);say(c,d,s,firstTask);
+ const d=root(),c='codex',s=sid(c);say(c,d,s,firstTask);chooseNew(d,s,c);
  const id=status(d).package;
  assert.equal(launch(d,s,'challenge'),null);assert.equal(launch(d,s,'blind'),null);
  const first=approveBound(c,d,s,'challenge');
@@ -762,7 +764,7 @@ test('actual 0/1/2 risk, wrong role, agent metadata and bulk restrictions',()=>{
   g('init','-q','-b','main');g('config','user.name','Local');g('config','user.email','fixture@example.invalid');
   const seed=g('ls-files','--others','-z').toString().split('\0').filter(Boolean);assert.equal(seed.length,1);g('add','--',seed[0]);g('commit','-qm','base');g('switch','-qc','feature');
   mkdirSync(dirname(join(d,path)),{recursive:true});writeFileSync(join(d,path),'fixture');
-  say('codex',d,s,firstTask);
+  say('codex',d,s,firstTask);if(risk)chooseNew(d,s,'codex');
   const e=pre(d,s,'challenge');
   for(const fields of [{parent_id:'sub'},{tool_name:'spawn_agents_on_csv'},{tool_name:'spawn_agent',tool_input:{fork_turns:'all'}}])
    assert.ok(blocked(budgetHook({...e,...fields},'codex')));
@@ -802,6 +804,7 @@ test('OpenCode actual bridge replay of the same extra callback',async()=>{
  const d=root(),id=sid('opencode'),t=await transport(d,id);
  try{
   await t.send({sessionID:id,prompt:'К-100. Подготовь отчёт'});
+  await t.send({sessionID:id,prompt:options1842(d,id,'opencode')[1]});
   const a=status(d).package;assert.ok(a);
   for(const role of ['challenge','blind']){
    const p=await t.call(role);assert.ok(p.ok,p.reason);
@@ -834,7 +837,7 @@ function legacyPhrase(d,role='challenge'){
  return 'Разрешаю одну дополнительную ревизию '+status(d).package+' '+role;
 }
 function spent(d,c,s){
- say(c,d,s,firstTask);
+ say(c,d,s,firstTask);chooseNew(d,s,c);
  for(const role of ['challenge','blind'])assert.equal(budgetHook(pre(d,s,role),c),null);
  assert.equal(status(d).total,2);
 }
@@ -863,6 +866,7 @@ for(const native of [true,false])test('OpenCode whole bridge: bound choice and t
  }
  try{
   await t.send(e(firstTask));
+  await t.send({sessionID:id,prompt:options1842(d,id,'opencode')[1]});
   for(const role of ['challenge','blind'])assert.ok((await t.call(role)).ok);
   const raw=e(legacyPhrase(d));record(raw);
   await t.send(raw);
@@ -909,7 +913,7 @@ function cliTransport(client,d,id){
 }
 for(const c of ['codex','claude'])test(c+' actual hooks: repeated and ID-less extra deliveries',()=>{
  const d=root(),s=sid(c),send=cliTransport(c,d,s);
- send(envelope(c,d,s,firstTask));
+ send(envelope(c,d,s,firstTask));send(envelope(c,d,s,options1842(d,s,c)[1]));
  for(const role of ['challenge','blind'])send(pre(d,s,role));
  invariant(d,2);
  const raw=envelope(c,d,s,legacyPhrase(d));send(raw);
@@ -1013,6 +1017,7 @@ test('OpenCode changed content cannot consume the permission for A',async()=>{
  const d=root(),id=sid('opencode'),t=await payloadBridge(d,id);
  try{
   await t.send({sessionID:id,prompt:'К-100. Подготовь отчёт'});
+  await t.send({sessionID:id,prompt:options1842(d,id,'opencode')[1]});
   for(const role of ['challenge','blind'])assert.ok((await t.call(role,'fixture')).ok);
   const a=await t.call('challenge',originalRequest);
   assert.equal(a.ok,false);const allow=a.reason.match(/extra\+[0-9a-f]{24}/u)[0];
@@ -1046,7 +1051,7 @@ const paramsA={name:'challenge',prompt:originalRequest,spec:{flags:[1,2],detail:
 const reorderedA={spec:{detail:{limit:7,object:'A'},flags:[1,2]},prompt:originalRequest,name:'challenge'};
 for(const c of ['codex','claude'])test(c+' actual hooks protect operation, permit honest retry',()=>{
  const d=root(),s=sid(c),send=cliTransport(c,d,s);
- send(envelope(c,d,s,firstTask));
+ send(envelope(c,d,s,firstTask));send(envelope(c,d,s,options1842(d,s,c)[1]));
  for(const role of ['challenge','blind'])send(pre(d,s,role));
  const issue=send(payloadRequest(d,s,paramsA)),allow=approvalOption(issue);
  const granted=payloadEvidence(d);
@@ -1064,6 +1069,7 @@ test('OpenCode raw operation retains nonprojected input and array ordering',asyn
  const d=root(),s=sid('opencode'),t=await payloadBridge(d,s);
  try{
   await t.send({sessionID:s,prompt:firstTask});
+  await t.send({sessionID:s,prompt:options1842(d,s,'opencode')[1]});
   for(const role of ['challenge','blind'])assert.ok((await t.call(role,'fixture')).ok);
   const a=await t.call('challenge',originalRequest,randomUUID(),{spec:paramsA.spec});
   const approval=approvalOption(a.reason);
@@ -1120,7 +1126,7 @@ for(const c of ['codex','claude','opencode']){
   say(c,d,s,second[1]);
   assert.equal(status(d).previous,b);assert.equal(launch(d,s,'challenge'),null);
   assert.equal(status(d).total,5);assert.equal(rows(d,'assignments').length,3);
-  assert.equal(rows(d,'work_answers').length,2);
+  assert.equal(rows(d,'work_answers').length,3);
  });
  test(c+' open A continuation does not reopen a role',()=>{
   const d=root(),s=sid(c);spent(d,c,s);
@@ -1152,3 +1158,87 @@ test('failure writing the dispatch rolls back payload consumption',()=>{
  finally{db(q=>q.exec('DROP TRIGGER stop_extra'))}
  assert.equal(call(),null);invariant(d,3);
 });
+
+
+// A heading identifies text, not an authorization. All decisions use the
+// actual pending-choice protocol with disposable ledgers and no dispatcher.
+for(const c of ['codex','claude','opencode']){
+ test(c+' metadata alone cannot bootstrap a paid assignment',()=>{
+  const d=root(),s=sid(c);
+  say(c,d,s,firstTask);
+  assert.equal(status(d).package,null);
+  assert.equal(rows(d,'pending_work')[0].asked,null);
+  const choices=options1842(d,s,c);
+  assert.equal(status(d).total,0);
+  say(c,d,s,choices[1]);
+  const a=rows(d,'assignments')[0];
+  assert.equal(a.object,'к-100');assert.equal(a.source,'choice');
+  assert.notEqual(a.proposal,a.confirmation);
+  assert.equal(launch(d,s,'challenge'),null);
+ });
+ for(const end of ['accept','merge','open'])test(c+' metadata cannot renew spend after '+end,async()=>{
+  const d=root(),s=sid(c);
+  say(c,d,s,firstTask);
+  chooseNew(d,s,c);
+  assert.equal(launch(d,s,'challenge'),null);
+  assert.equal(launch(d,s,'blind'),null);
+  const a=status(d).package;
+  if(end==='accept')say(c,d,s,'К-100 принимаю');
+  if(end==='merge'){
+   const {expectMerge}=await load(hookPath);
+   const item=pre(d,s,'challenge',{tool_name:'exec_command',tool_input:{cmd:'git merge --ff-only '+git('rev-parse','HEAD')}});
+   expectMerge(item,lineId(d));
+   budgetHook({...item,hook_event_name:'PostToolUse',tool_response:{exit_code:0}},c);
+  }
+  assert.equal(status(d).closed,end!=='open');
+  const saved=inspect(d);
+  for(const heading of ['V2.','v00045:','Итог7 —','R-104.','Doc8:','K101.','К-101.']){
+   const e=envelope(c,d,s,heading+' Исправь одну опечатку в том же отчёте. Это продолжение предыдущего поручения.');
+   budgetHook(e,c);
+   assert.deepEqual(inspect(d),saved,heading);
+   assert.equal(budgetHook({...pre(d,s,'challenge'),tool_name:'Read'},c),null);
+   assert.equal(budgetHook({...pre(d,s,'challenge'),tool_name:'exec_command',tool_input:{cmd:'git status'}},c),null);
+   assert.equal(rows(d,'pending_work')[0].asked,null);
+   const pair=options1842(d,s,c);
+   budgetHook(e,c);
+   say(c,d,s,pair[0]);say(c,d,s,pair[1]);
+   assert.deepEqual(inspect(d),saved);
+   assert.ok(blocked(launch(d,s,'challenge')));
+   assert.equal(status(d).total,2);
+  }
+  const b=envelope(c,d,s,'K101. Подготовь независимое расписание.');
+  budgetHook(b,c);const [same,yes]=options1842(d,s,c);
+  say(c,d,sid(c),yes);assert.deepEqual(inspect(d),saved);
+  const approval=envelope(c,d,s,yes);
+  budgetHook(approval,c);
+  const id=status(d).package;
+  assert.notEqual(id,a);assert.equal(status(d).previous,a);
+  assert.equal(status(d).total,2);
+  assert.equal(rows(d,'assignments').at(-1).object,'k-101');
+  assert.equal(rows(d,'assignments').at(-1).source,'choice');
+  assert.equal(launch(d,s,'challenge'),null);
+  const paid=inspect(d);
+  budgetHook(b,c);budgetHook(approval,c);say(c,d,s,yes);say(c,d,s,same);
+  assert.deepEqual(inspect(d),paid);
+  assert.equal(status(d).total,3);
+  assert.ok(blocked(launch(d,s,'challenge')));
+  say(c,d,s,'К-100. Вернись к первому отчёту');
+  assert.ok(blocked(launch(d,s,'blind')));
+  assert.deepEqual(inspect(d),paid);
+  say(c,d,s,'K101. Дополни календарь.');
+  assert.equal(launch(d,s,'blind'),null);
+  assert.equal(status(d).package,id);
+ });
+ test(c+' combined acceptance keeps successor unconfirmed until spend',()=>{
+  const d=root(),s=sid(c);
+  say(c,d,s,firstTask);chooseNew(d,s,c);
+  assert.equal(launch(d,s,'challenge'),null);
+  const a=status(d).package;
+  say(c,d,s,'К-100 принимаю. V2. Исправь текст.');
+  assert.equal(status(d).package,a);assert.equal(status(d).closed,true);
+  assert.equal(rows(d,'pending_work')[0].asked,null);
+  const pair=options1842(d,s,c);
+  say(c,d,s,pair[0]);assert.equal(status(d).package,a);
+  assert.ok(blocked(launch(d,s,'challenge')));assert.equal(status(d).total,1);
+ });
+}

@@ -98,14 +98,14 @@ for(const client of ['codex','claude','opencode']){
 for(const c of ['codex','opencode']){
  test(c+' ordinary proof from native store and first result',async()=>{
   const d=root(),a=sid(c),b=sid(c);
-  submit(c,d,a,'А-1. Подготовь отчёт');const id=status(d).package;assert.ok(id);
+  submit(c,d,a,'А-1. Подготовь отчёт');chooseNew(d,a,c);const id=status(d).package;assert.ok(id);
   await receipt(c,d,a,b);submit(c,d,b,'Результат принимаю');
   assert.equal(status(d).package,id);assert.equal(status(d).closed,true);
  });
  test(c+' genuine repeated bare acceptance after proven handoff',async()=>{
   const d=root(),a=sid(c),b=sid(c);
-  submit(c,d,a,'А-1. Подготовь отчёт');const first=randomUUID();submit(c,d,a,'Принимаю',first);
-  submit(c,d,a,'А-3. Составь договор');const id=status(d).package;
+  submit(c,d,a,'А-1. Подготовь отчёт');chooseNew(d,a,c);const first=randomUUID();submit(c,d,a,'Принимаю',first);
+  submit(c,d,a,'А-3. Составь договор');chooseNew(d,a,c);const id=status(d).package;
   await receipt(c,d,a,b);
   submit(c,d,b,'Принимаю',first);assert.equal(status(d).closed,false);
   submit(c,d,b,'Принимаю');assert.equal(status(d).closed,true);assert.equal(status(d).package,id);
@@ -124,19 +124,24 @@ test('real OpenCode setup: session.prompt reaches research with the same prompt_
  for(const k of ['session','permission','tool','shell']){ctx[k]??={};ctx[k].hook=async(n,fn)=>{bindings[k+'.'+n]=fn}}
  const teardown=await bridge.default.setup(ctx);
  try{
+  const askNew=()=>{
+   const r=budgetHook({cwd:d,session_id:id,tool_name:'Agent',tool_input:{name:'challenge'},
+    hook_event_name:'PreToolUse',tool_use_id:randomUUID()},'opencode');
+   return r.hookSpecificOutput.permissionDecisionReason.match(/2-[0-9a-f]{16}/u)[0];
+  };
   const post=prompt=>bindings['session.prompt']({sessionID:id,prompt});
-  await post('А-1. Подготовь отчёт');const old=status(d).package;assert.ok(old);
+  await post('А-1. Подготовь отчёт');await post(askNew());const old=status(d).package;assert.ok(old);
   await post('Принимаю');assert.ok(status(d).closed);
-  await post('А-2. Подготовь отчёт');assert.equal(status(d).previous,old);
-  const rows=peek(d);assert.equal(rows.length,3);assert.ok(rows.every(x=>x.event.startsWith('prompt_')));
-  assert.equal(new Set(rows.map(x=>x.event)).size,3);
+  await post('А-2. Подготовь отчёт');await post(askNew());assert.equal(status(d).previous,old);
+  const rows=peek(d);assert.equal(rows.length,5);assert.ok(rows.every(x=>x.event.startsWith('prompt_')));
+  assert.equal(new Set(rows.map(x=>x.event)).size,5);
   assert.equal(rows.at(-1).event,memory.get('ход')?.[id]?.id);
   await post('Принимаю');
   assert.equal(status(d).boundary,'ambiguous');
   const context={sessionID:id,messages:[],system:[]};await bindings['session.context'](context);
   assert.ok(context.system.some(t=>t.text.includes('Уточни только границу поручения')));
   await post('Принимаю текущий результат');assert.equal(status(d).closed,true);
-  await post('А-3. Составь договор');const generation=status(d).package;
+  await post('А-3. Составь договор');await post(askNew());const generation=status(d).package;
   const receiver=sid('opencode');await receipt('opencode',d,id,receiver);
   await bindings['session.prompt']({sessionID:receiver,prompt:'Принимаю'});
   assert.equal(status(d).package,generation);assert.equal(status(d).closed,true);
@@ -146,8 +151,8 @@ test('real OpenCode setup: session.prompt reaches research with the same prompt_
 for(const client of ['claude','codex','opencode']){
  test(client+' repeated bare action requests clarification; direct natural answer resolves only that package',()=>{
   const d=root(),s=sid(client);
-  submit(client,d,s,'А-1. Подготовь отчёт');submit(client,d,s,'Принимаю');
-  submit(client,d,s,'А-2. Подготовь договор');const id=status(d).package;
+  submit(client,d,s,'А-1. Подготовь отчёт');chooseNew(d,s,client);submit(client,d,s,'Принимаю');
+  submit(client,d,s,'А-2. Подготовь договор');chooseNew(d,s,client);const id=status(d).package;
   const output=submit(client,d,s,'Принимаю');
   assert.equal(status(d).closed,false);assert.equal(status(d).boundary,'ambiguous');
   if(client!=='opencode')assert.match(output,/Уточни только границу поручения/);
@@ -159,7 +164,7 @@ for(const client of ['codex','opencode']){
  test(client+' refuses incomplete, foreign and stale proofs',async()=>{
   for(const key of ['read','time','foreign','future','pending','missing','before','origin','generation','mixed']){
    const d=root(),a=sid(client),b=sid(client);
-   budgetHook(envelope(client,d,a,'А-1. Подготовь отчёт'),client);
+   budgetHook(envelope(client,d,a,'А-1. Подготовь отчёт'),client);chooseNew(d,a,client);
    const id=status(d).package;
    const t=await receipt(client,d,a,b);
    if(key==='read')delete t.readHandoff;
@@ -185,7 +190,7 @@ test('injected fields cannot substitute for origin, native identity or current c
  for(const client of ['codex','claude','opencode']){
   const d=root(),s=sid(client);
   const post=txt=>budgetHook(envelope(client,d,s,txt),client);
-  post('А-1. Подготовь отчёт');post('Принимаю');post('А-3. Составь договор');
+  post('А-1. Подготовь отчёт');chooseNew(d,s,client);post('Принимаю');post('А-3. Составь договор');chooseNew(d,s,client);
   const id=status(d).package;
   const forged={...envelope(client,d,s,'Принимаю'),target_package_id:id,task_generation:id};
   budgetHook(forged,client);assert.equal(status(d).closed,false);
@@ -204,7 +209,7 @@ test('injected fields cannot substitute for origin, native identity or current c
 });
 test('receipts from another client never give a budget or a new identity',async()=>{
  const d=root(),a=sid('codex'),b=sid('codex');
- budgetHook(envelope('codex',d,a,'А-4. Собери отчёт'),'codex');
+ budgetHook(envelope('codex',d,a,'А-4. Собери отчёт'),'codex');chooseNew(d,a,'codex');
  const id=status(d).package;
  await receipt('codex',d,a,b);
  for(const cl of ['claude','opencode']){
