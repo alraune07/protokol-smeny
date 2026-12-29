@@ -111,6 +111,8 @@ function transaction(fn) {
       "CREATE TABLE IF NOT EXISTS events(line TEXT, id TEXT, PRIMARY KEY(line,id))",
       "CREATE TABLE IF NOT EXISTS calls(line TEXT, id TEXT, package TEXT NOT NULL REFERENCES packages(id), role TEXT NOT NULL, extra INTEGER NOT NULL, version TEXT NOT NULL, created INTEGER NOT NULL, PRIMARY KEY(line,id))",
       "CREATE TABLE IF NOT EXISTS completions(line TEXT, call TEXT, session TEXT, package TEXT NOT NULL REFERENCES packages(id), PRIMARY KEY(line,call))",
+      "CREATE TABLE IF NOT EXISTS task_history(line TEXT NOT NULL,id TEXT PRIMARY KEY,previous TEXT NOT NULL,fingerprint TEXT NOT NULL,event TEXT NOT NULL,tag TEXT NOT NULL,created INTEGER NOT NULL,UNIQUE(line,fingerprint))",
+      "CREATE TABLE IF NOT EXISTS task_log(line TEXT NOT NULL,event TEXT NOT NULL,package TEXT NOT NULL,kind TEXT NOT NULL,digest TEXT NOT NULL,created INTEGER NOT NULL,PRIMARY KEY(line,event))",
       "CREATE UNIQUE INDEX IF NOT EXISTS one_role ON calls(package,role) WHERE extra=0"
     ].join(";\n"));
     const result=fn(db);
@@ -137,30 +139,108 @@ const create=new Set(["agent","task","subagent","spawnagent"]);
 // Codex reviewer is followup_task. Child reports must still reach the parent.
 const resume=new Set(["followuptask","resumeagent","sendinput"]);
 const bulk=new Set(["spawnagentsoncsv","batchspawn"]);
-const nested=input=>Boolean(input.agent_id||input.parent_id||input.parent_session_id||input.is_subagent);
+const nested=input=>Boolean(input.agent_id||input.parent_id||input.parent_session_id||input.is_subagent||
+  input.parentSessionId||input.parent_agent_id||input.agentId||input.isSubagent||input.subagent_id);
 const idOK=value=>typeof value==="string" && /^[A-Za-z0-9._:-]{1,200}$/.test(value);
 
+// An owner boundary belongs to the project, not to the current process or Git branch.
+// Only a direct prompt may change it. Keep message digests, never prompt contents.
+const hashEvent=s=>createHash("sha256").update(s).digest("hex");
+const normal=s=>s.normalize("NFKC").replace(/[\u200B-\u200F\uFEFF]/gu,"").trim().replace(/\s+/gu," ").toLowerCase();
+const taskTag=s=>/^(?:(?:новое поручение|новая задача|принимаю|закрываю|результат|работу|задачу|поручение)[\s:—-]+)*([a-zа-яё]{1,6}[-‑]\d{1,8})(?=$|[\s:,.!—])/iu.exec(s)?.[1]?.replace("‑","-")??"";
+function direct(input,text){
+  if(typeof input.prompt!=="string"||!idOK(input.session_id)||!text||text.length>262144||
+    input.hook_event_name!=="UserPromptSubmit"||input.tool_name||input.tool_input)return false;
+  for(const x of [input,input.metadata,input.message].filter(Boolean)){
+    if(nested(x)||x.synthetic||x.is_synthetic||x.isSynthetic||x.isMeta||x.is_meta||x.is_agent||
+       x.agentId||x.parentSessionId||x.parent_agent_id||x.source_thread_id||x.sourceThreadId||
+       x.is_compaction||x.is_resume||x.delegated||x.automation_id||x.from_agent||x.is_automatic||
+       x.isSidechain||x.agent_path||x.hook_prompt||x.cancelled||x.interrupted||x.isSynthetic||
+       x.agent_type||x.is_automated||x.compacted||x.auto_continue||x.automated||x.is_replay||
+       x.replayed||x.delegation||x.is_tool_result||x.is_sub_agent||x.is_compact_summary)return false;
+    for(const src of [x.source,x.origin,x.role,x.prompt_source,x.author?.role,x.sender?.role]){
+      if(src!=null&&(typeof src!=="string"||!/^(?:user|human|owner|direct|prompt|desktop|cli|vscode)$/i.test(src)))return false;
+    }
+  }
+  return !/^(?:[<>{}\x60#>"«]|войди в смену|stop hook feedback|this is an app-generated|(?:системное|служебное) (?:сообщение|уведомление)|(?:перенос|восстановление|сжатие) контекста|(?:assistant|agent|system|tool)\s*:)/iu.test(text);
+}
+const acceptance=/^(?:(?:да|хорошо|отлично|спасибо|вс[её]|я)[,\s]+)*(?:(?:задачу|работу|поручение|результат|пакет|исправления|[a-zа-яё]{1,6}[-‑]\d+)\s+)?(?:принимаю|принял[аи]?|принят[аоы]?|засчитываю|утверждаю|работа принята|задача закрыта|поручение выполнено|результат принят|всё устраивает|все устраивает|можно закрывать|считаю задачу выполненной|закрываем задачу|закрывай задачу|можно закрывать задачу|accepted|task accepted|i accept)(?:\s+(?:всю работу|работу|задачу|поручение|результат|пакет|исправления|целиком|полностью|[a-zа-яё]{1,6}[-‑]\d+))?(?=$|[\s,.!;:—-])/iu;
+function classifyOwner(text){
+  const s=normal(text);
+  // A quoted instruction, a question or a conditional approval is not acceptance.
+  const first=s.split(/[.!?;]/u,1)[0];
+  const veto=/^(?:если|когда|пока|допустим|представь|цитата|пример|скажи|напиши|не |ещ[её] не )|(?:^|[\s,])(?:не принимаю|не принято|не закрывай|не закончен|не заверш|не готов|не засчитывай|пока не|только если|при условии|кроме|за исключением|частично|часть |с оговорк|если |но |однако |после того|до тех пор)/iu;
+  const question=s[first.length]==="?";
+  const tag=taskTag(s);
+  const a=acceptance.exec(s);
+  const stop=/^(?:(?:я|да|вс[её])[, ]+)?(?:отменяю|отмени|отмена|прекрати|останови|стоп|cancel|stop)(?:\s+(?:(?:эту|это|текущую|текущее)\s+)?(?:задачу|поручение|работу|задание|вс[её]|task|[a-zа-яё]{1,6}[-‑]\d+))?[.! ]*$/iu.test(s);
+  if(stop)return {kind:"cancel",tag};
+  if(a&&!question&&!veto.test(first)&&!/[?]/u.test(a[0])){
+    const rest=s.slice(a[0].length).replace(/^[\s.,!;:—-]+/u,"").replace(/^откатывать не нужно[.!,; ]*/u,"");
+    if(/^(?:но|если|кроме|частично|после|за исключением|с условием|при условии|пока|первую|вторую|только|не |ли |или |когда )/iu.test(rest))return {kind:"keep"};
+    if(rest&&!fresh(rest)&&! /^(?:спасибо|ок|хорошо|молодец|вс[её]|отлично|дальше не надо|можно закрыть)[.! ]*$/u.test(rest))
+      return {kind:"uncertain"};
+    return {kind:"accept",tag,next:fresh(rest)?rest:""};
+  }
+  if(question||veto.test(first)||/^(?:продолж|додел|доработ|поправ|уточн|дополни|повтор|передел|ещ[её]|вернись|проверь (?:ещ[её]|снова)|правк|в (?:этом|том же)|по (?:этому|тому же)|как |где |почему |что |да[,.! ]*$|ок[.! ]*$|спасибо|continue|fix this|resume)/iu.test(s))
+    return {kind:"keep"};
+  if(fresh(s))return {kind:"request",next:s,tag};
+  return {kind:"keep"};
+}
+function fresh(s){
+  if(!s||/^(?:исправь|сделай|проверь|добавь|закончи|измени|поменяй|обнови)\s+(?:это|его|е[её]|их|там|тут|здесь|в н[её]м|в ней|в этом|в том же|снова|ещ[её]|только|те же|замечани|опечат|ошибк|предыдущ|остальн|так же|то же|также|как |правк)/iu.test(s))return false;
+  const t=s.replace(/^(?:(?:а |и )?(?:теперь|дальше|затем|ещ[её] отдельно|отдельно|следом|давай|пожалуйста|надо|нужно|прошу|сейчас)[, ]+)+/iu,"");
+  if(/^(?:новая задача|новое поручение|следующ(?:ая задача|ее поручение)|другая задача|другое поручение|next task|new task)[\s:—-]+(?!повтор|продолж|уточн|поправ|заново|то же|снова|тот же|ещ[её]|в том же)[\p{L}\p{N}]/iu.test(t))return true;
+  return /^(?:сделай|создай|подготовь|настрой|проверь|разберись|добавь|напиши|построй|подключи|перенеси|исправь|собери|открой|почини|проведи|внедри|разработай|составь|поставь|найди|установи|реализуй|обнови|сверь|разбери|запусти|обработай|сними|отрендери|смонтируй|начни|сравни|удали|выгрузи|приступи|перейди|сделать|собрать|проверить|подготовить|настроить|реализовать|create|build|implement|prepare|check|install|write|add|start)\s+[\p{L}\p{N}«"\/]/iu.test(t);
+}
 function ownerEvent(db,line,input,version){
-  const text=String(input.prompt??"").trim();
-  if(nested(input)||!text||input.synthetic||input.is_synthetic||input.source==="fork"||
-    /^(?:<|Войди в смену\.?$|Stop hook feedback|This is an app-generated request)/i.test(text))return;
-  const event=input.turn_id||input.prompt_id||input.tool_use_id||input.message_id||
-    createHash("sha256").update(JSON.stringify([input.session_id,text])).digest("hex");
+  const text=typeof input.prompt==="string"?input.prompt.trim():"";
+  if(!direct(input,normal(text)))return;
+  const native=input.turn_id||input.prompt_id||input.message_id||input.tool_use_id;
+  const pkg=current(db,line);
+  const event=native||hashEvent(JSON.stringify([input.session_id,text,pkg?.id??""]));
   if(!idOK(event))return;
   if(!db.prepare("INSERT OR IGNORE INTO events VALUES(?,?)").run(line,event).changes)return;
-  const pkg=current(db,line);
-  if(!pkg)return;
   const permission=/^Разрешаю одну дополнительную ревизию ([a-f0-9]{24}) (challenge|blind)$/i.exec(text);
   if(permission){
-    if(pkg.id===permission[1] && !pkg.closed && version!=="unversioned")
+    if(pkg?.id===permission[1]&&!pkg.closed&&version!=="unversioned"&&pkg.version!=="pending")
       db.prepare("UPDATE packages SET approval=?,approval_version=?,until_ms=? WHERE id=?")
         .run(permission[2].toLowerCase(),version,Date.now()+900000,pkg.id);
     return;
   }
-  // An ordinary request after completion is a fresh task, even in this window.
-  // A new task during unfinished work needs an explicit owner boundary.
-  if(pkg.closed || /^нов(?:ая задача|ое поручение)\s*[:—-]\s*\S/iu.test(text))
-    db.prepare("DELETE FROM current WHERE line=?").run(line);
+  const action=classifyOwner(text), prior=pkg?.id??"";
+  const state=db.prepare("SELECT * FROM task_history WHERE line=? AND id=?").get(line,prior);
+  const stamp=Date.now();
+  function note(kind,id=prior){
+    db.prepare("INSERT INTO task_log VALUES(?,?,?,?,?,?)").run(line,event,id,kind,hashEvent(normal(text)),stamp);
+  }
+  const scoped=action.tag&&state?.tag&&action.tag!==state.tag;
+  if(action.kind==="keep")return;
+  if(action.kind==="uncertain"||(scoped&&action.kind!=="request")){
+    note("ambiguous");return;
+  }
+  const next=action.next;
+  const fingerprint=next?hashEvent(next.replace(/[\s.!]+$/gu,"")):"";
+  // A repeated handoff or a re-delivered instruction cannot consume the next task.
+  if(next&&db.prepare("SELECT 1 FROM task_history WHERE line=? AND fingerprint=?").get(line,fingerprint)){
+    note("replay");return;
+  }
+  if(pkg&&!pkg.closed){
+    if(action.kind!=="accept"&&action.kind!=="cancel"){
+      note(scoped||/^нов(?:ое поручение|ая задача)/iu.test(text)?"ambiguous":"continue");return;
+    }
+    db.prepare("UPDATE packages SET closed=1,approval=NULL,approval_version=NULL,until_ms=NULL WHERE id=? AND line=?").run(prior,line);
+    note(action.kind);
+  }
+  if(!next)return;
+  const tag=taskTag(next);
+  if(tag&&state?.tag===tag)return;
+  const id=token();
+  // Delay risk evaluation until the actual batch of changed files is available.
+  db.prepare("INSERT INTO packages(id,line,owner,risk,version) VALUES(?,?,?,?,?)").run(id,line,input.session_id,0,"pending");
+  db.prepare("INSERT INTO task_history VALUES(?,?,?,?,?,?,?)").run(line,id,prior,fingerprint,event,tag,stamp);
+  db.prepare("INSERT INTO current VALUES(?,?) ON CONFLICT(line) DO UPDATE SET package=excluded.package").run(line,id);
+  if(!pkg||pkg.closed)note("begin",id);
 }
 
 function charge(db,line,input,risk,version,kind){
@@ -171,17 +251,21 @@ function charge(db,line,input,risk,version,kind){
   if(kind==="spawnagent" && params.fork_turns!=="none")return deny("Ревизорам нужны чистые сеансы.");
   const followup=resume.has(kind);
   let pkg=current(db,line);
-  if(!pkg){
+  if(pkg?.closed)return deny("Поручение завершено. Продолжение и уточнение не открывают новый круг. При неясности уточни у владельца только границу поручений.");
+  if(!pkg || pkg.version==="pending"){
     if(followup)return deny("Повторное поручение требует отдельного решения владельца.");
     if(risk===null)return deny(failed);
     if(risk===0)return deny("Для зелёного пакета ревизоры не нужны.");
-    const id=token();
-    db.prepare("INSERT INTO packages(id,line,owner,risk,version) VALUES(?,?,?,?,?)")
-      .run(id,line,input.session_id,risk,version);
-    db.prepare("INSERT INTO current VALUES(?,?)").run(line,id);
+    if(pkg){
+      db.prepare("UPDATE packages SET risk=?,version=? WHERE id=? AND line=? AND version='pending'").run(risk,version,pkg.id,line);
+    }else{
+      const id=token();
+      db.prepare("INSERT INTO packages(id,line,owner,risk,version) VALUES(?,?,?,?,?)")
+        .run(id,line,input.session_id,risk,version);
+      db.prepare("INSERT INTO current VALUES(?,?)").run(line,id);
+    }
     pkg=current(db,line);
   }
-  if(pkg.closed)return deny("Пакет завершён. Следующий круг доступен по новому поручению владельца.");
   const seen=db.prepare("SELECT role FROM calls WHERE package=? AND extra=0").all(pkg.id);
   const taken=new Set(seen.map(item=>item.role));
   const named=[params.task_name,params.name,params.subagent_type,params.description].filter(Boolean).join(" ");
@@ -213,9 +297,14 @@ export function reviewEvent(input,line,root) {
     const version=pre || /^Разрешаю одну дополнительную ревизию/iu.test(input.prompt??"") ? snapshot(root) : "";
     // Repeated calls take the original role ceiling. A different branch or
     // narrower later diff must not buy another round.
-    const risk=pre && !nested(input) && !transaction(db=>current(db,line)) ? packageRisk(root) : null;
+    const snapshotID=pre&&!nested(input)?transaction(db=>current(db,line)):null;
+    const risk=pre&&!nested(input)&&(!snapshotID||snapshotID.version==="pending")?packageRisk(root):null;
     if(pre && risk!==null && snapshot(root)!==version)return deny("Во время оценки изменился коммит. Сверь версию пакета.");
-    return transaction(db=>pre?charge(db,line,input,risk,version,name):ownerEvent(db,line,input,version))??null;
+    return transaction(db=>{
+      if(pre&&!nested(input)&&current(db,line)?.id!==snapshotID?.id)
+        return deny("Во время оценки сменилось поручение. Сверь исходное сообщение.");
+      return pre?charge(db,line,input,risk,version,name):ownerEvent(db,line,input,version);
+    })??null;
   }catch{return pre?deny(failed):null;}
 }
 
@@ -264,8 +353,10 @@ function finishMerge(input,line){
 export function reviewStatus(line){
   return transaction(db=>{
     const pkg=current(db,line);
+    const state=pkg?db.prepare("SELECT previous,created FROM task_history WHERE line=? AND id=?").get(line,pkg.id):null;
+    const last=pkg?db.prepare("SELECT kind FROM task_log WHERE line=? AND package=? ORDER BY rowid DESC LIMIT 1").get(line,pkg.id):null;
     const roles=pkg?db.prepare("SELECT role,extra,created FROM calls WHERE package=? ORDER BY rowid").all(pkg.id):[];
-    return {package:pkg?.id??null,risk:pkg?.risk,closed:Boolean(pkg?.closed),roles,
+    return {package:pkg?.id??null,previous:state?.previous||null,pending:pkg?.version==="pending"&&!pkg.closed,boundary:last?.kind??null,risk:pkg?.risk,closed:Boolean(pkg?.closed),roles,
       total:db.prepare("SELECT COUNT(*) AS n FROM calls WHERE line=?").get(line).n};
   });
 }
