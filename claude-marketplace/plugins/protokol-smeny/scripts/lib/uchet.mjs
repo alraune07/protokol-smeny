@@ -112,8 +112,7 @@ export function начатьПродолжение(корень, сессия, �
   if (чистыйНомер(сессия)!==сессия || !/^[0-9a-f]{64}$/.test(передача)) return false;
   папкаСостояния(корень);
   try {
-    writeFileSync(файлХода(корень, сессия), JSON.stringify({ начало: Date.now(), держания: [], передача }),
-      { flag: "wx", encoding: "utf8", mode: 0o600 });
+    writeFileSync(файлХода(корень, сессия), JSON.stringify({ начало: Date.now(), держания: [], передача }), { flag: "wx", encoding: "utf8", mode: 0o600 });
     return true;
   } catch (e) {
     if (e.code === "EEXIST") return false;

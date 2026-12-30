@@ -30,7 +30,7 @@ function fixture(t){
  const source=manifest(data);
  stage(source+'.files/'+spec,first);
  const env={...process.env};delete env.NODE_TEST_CONTEXT;
- const run=()=>execFileSync(process.execPath,['--test','--test-reporter=tap',spec],{env,cwd:root,encoding:'utf8',stdio:'pipe'}).replace(/\r\n/g,'\n');
+ const run=()=>execFileSync(process.execPath,['--test','--test-reporter=tap',spec],{env,cwd:root,encoding:'utf8',stdio:'pipe',windowsHide:true}).replace(/\r\n/g,'\n');
  function correct(){
   data.set(code,'export const value=2;\n');write(code,data.get(code));
   const control=run();
@@ -70,7 +70,7 @@ test('local inventory binds bytes and both test suites',t=>{
  const env={...process.env};delete env.NODE_TEST_CONTEXT;
  const addedBody="import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport {value} from '../src/value.mjs';\n"+extra;
  x.write(added,addedBody);more.set(added,addedBody);
- const v3=x.manifest(more),runAll=()=>execFileSync(process.execPath,['--test','--test-reporter=tap','tests/*.mjs'],{cwd:x.root,encoding:'utf8',env,stdio:'pipe'}).replace(/\r\n/g,'\n');
+ const v3=x.manifest(more),runAll=()=>execFileSync(process.execPath,['--test','--test-reporter=tap','tests/*.mjs'],{cwd:x.root,encoding:'utf8',env,stdio:'pipe',windowsHide:true}).replace(/\r\n/g,'\n');
  const final=runAll();rmSync(join(x.root,added));const control=runAll();x.write(added,addedBody);
  const both={schema:1,command:command+'/*.mjs',source:x.source,target:v3};
  for(const [k,log] of Object.entries({control,final})){
@@ -91,7 +91,7 @@ test('local inventory binds bytes and both test suites',t=>{
 });
 test('git correction accepts added coverage and rejects removed assertions',t=>{
  const x=fixture(t);
- const git=(...args)=>execFileSync('git',['-c','user.name=fixture','-c','user.email=fixture@example.invalid','-c','core.autocrlf=false',...args],{cwd:x.root,encoding:'utf8',stdio:'pipe'}).trim();
+ const git=(...args)=>execFileSync('git',['-c','user.name=fixture','-c','user.email=fixture@example.invalid','-c','core.autocrlf=false',...args],{cwd:x.root,encoding:'utf8',stdio:'pipe',windowsHide:true}).trim();
  git('init','-q','-b','main');
  const commit=()=>{git('add','--',code,spec);git('commit','-qm','fixture');return git('rev-parse','HEAD')};
  commit();git('switch','-qc','feature');x.write(code,'export const value=3;\n');
