@@ -159,7 +159,7 @@ export function судитьОтправку(корень, н, вход = null) 
   // The number of reviewers comes from the same package as the call budget.
   // Keep the stricter test requirements for a merge or indirect transfer.
   const цель = точнаяВерсия(корень,ветка,вход);
-  const нужно = ур?.уровень === "красный" && !цель ? 2 : packageRisk(корень,цель);
+  const нужно = ур?.уровень === "красный" && !цель ? 2 : packageRisk(корень,цель ?? undefined);
   if (пакет && пакет.открыт && нужно > 0) {
     if (пакет.итог) {
       if (пакет.итог.ревизоров < нужно) причины.push(`в итоге ревизии проверяющих ${пакет.итог.ревизоров}, нужно не меньше ${нужно} (${ур ? `пакет ${ур.уровень.toUpperCase()}: ${ур.почему}` : "настройка «ревизоров_на_пакет»"})`);
