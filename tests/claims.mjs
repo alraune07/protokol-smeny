@@ -9,6 +9,9 @@ const folder=fileURLToPath(new URL('../codex-marketplace/plugins/protokol-smeny/
 const mod=name=>import(pathToFileURL(join(folder,name+'.mjs')));
 const m=await mod('porog');
 const earlier = [
+ "Я проверил журнал (там другой агент сдал смену).",
+ "Я проверил отчёт (Спутник сдал смену).",
+ "Я проверил журнал (после теста (повтор) агент сдал смену).",
  "В 07:15 Спутник повторно сдал смену, хотя оставалось 48,72% контекста.",
  "В 06:07 Спутник сдал смену.",
  "На этом ПК Орбита сдала смену.",
@@ -88,6 +91,8 @@ test("атрибуция каждого сообщения, независимо
  const start=Date.parse("2026-12-30T15:00:00Z");
  assert.ok(m.заявленаСдача("Смену я сдал 30 декабря в 18:02:00 МСК.",0));
  for(const msg of earlier)assert.equal(m.заявленаСдача(msg,start),"",msg);
+ assert.ok(m.заявленаСдача("Я (после проверки) сдал смену.",start));
+ assert.ok(m.заявленаСдача("Отчёт коллег (а я сдал смену).",start));
  for(const msg of current)assert.ok(m.заявленаСдача(msg,start),msg);
  for(const msg of earlier)assert.ok(m.заявленаСдача(msg+"\nТеперь я закрыл смену.",start),msg);
  assert.ok(m.заявленаСдача("Я сдал смену 30 декабря в 18:02:00 МСК.",start));
@@ -116,7 +121,7 @@ test("отдельные решения о текущем выходе и пор
     assert.equal(s.includes("ПОРОГ ПАМЯТИ"),high,msg+" "+s);
   }
   u.начатьХод(root,sid);
-  for(const msg of earlier.slice(0,10)){
+  for(const msg of earlier.slice(0,13)){
     u.начатьХод(root,sid);
     assert.doesNotMatch(stop(msg),/СДАЧА БЕЗ ВЫХОДА/,msg);
     assert.match(stop(msg+" А я сдал смену."),/СДАЧА БЕЗ ВЫХОДА/,msg);

@@ -175,7 +175,18 @@ function прежнийМомент(слова, начало) {
 }
 
 function своёЗаявлениеСмены(п, м, начало) {
-  const слева = п.slice(Math.max(0, м.index - 220), м.index);
+  // The speaker outside a parenthesis does not own the report inside.
+  // Keep the entire prefix when the parenthesis has already closed.
+  const контекст = п.slice(Math.max(0, м.index - 220), м.index);
+  let глубина = 0, граница = 0;
+  for (let i = контекст.length - 1; i >= 0; i--) {
+    if (контекст[i] === ")") глубина++;
+    if (контекст[i] === "(") {
+      if (!глубина) { граница = i + 1; break; }
+      глубина--;
+    }
+  }
+  const слева = контекст.slice(граница);
   const справа = п.slice(м.index + м[0].length, м.index + м[0].length + 150);
   // Keep the subject in a short “name — report” heading only.
   const заголовок = слева.match(/(?:^|[,;|])\s*([\p{L}\d-]+)\s+[—–]\s*$/u)?.[1];
