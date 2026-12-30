@@ -35,6 +35,18 @@ const earlier = [
  "Итог смены: пакет закрыт.", "Смена соседей закрыта.", "Я не сказал, что смена сдана.",
 ];
 const current = [
+ "Я у себя сдал смену.",
+ "Я в проекте сдал смену.",
+ "Локальную смену сдал.",
+ "Смену сдал на этом ПК.",
+ "В проекте я сдал смену.",
+ "На этом ПК смена сдана.",
+ "На этом ПК смену сдал.",
+ "Локально: смена сдана.",
+ "Я не только сдал смену, но и обновил журнал.",
+ "На ПК смена закрыта.",
+ "На компьютере смена закрыта.",
+ "Я не только закрыл смену, но и передал журнал.",
  "Свою смену сдал.",
  "Текущую смену сдал.",
  "У меня смена сдана.",
@@ -89,7 +101,12 @@ test("отдельные решения о текущем выходе и пор
     assert.equal(s.includes("ПОРОГ ПАМЯТИ"),high,msg+" "+s);
   }
   u.начатьХод(root,sid);
+  for(const msg of current.slice(0,12)){
+    u.начатьХод(root,sid);
+    assert.match(stop(msg),/СДАЧА БЕЗ ВЫХОДА/,msg);
+  }
   m.поставитьМеткуСдачи(root,sid,["release pending"]);
+  for(const msg of current.slice(0,12)) assert.doesNotMatch(stop(msg),/СДАЧА БЕЗ ВЫХОДА/,msg);
   const name=join(state,'smena-sdana-'+sid+'.json'), mark=JSON.parse(readFileSync(name));
   assert.equal(mark.release,false);
   assert.ok(m.когдаСдана(root,sid));
@@ -101,5 +118,10 @@ test("отдельные решения о текущем выходе и пор
   }
   u.начатьХод(root,sid);writeFileSync(name,JSON.stringify({...mark,когда:Date.now()-10000}));
   assert.match(stop("Я сдал смену."),/СДАЧА БЕЗ ВЫХОДА/);
+  rmSync(join(state,'hod-'+sid+'.json'));
+  writeFileSync(name,JSON.stringify({...mark,когда:Date.now()-7*86400000}));
+  const lost=stop("Я сдал смену.",true);
+  assert.match(lost,/СДАЧА БЕЗ ВЫХОДА/);
+  assert.match(lost,/ПОРОГ ПАМЯТИ/);
  }finally{rmSync(root,{recursive:true,force:true})}
 });
