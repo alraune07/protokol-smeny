@@ -45,6 +45,11 @@ const earlier = [
  "Итог смены: пакет закрыт.", "Смена соседей закрыта.", "Я не сказал, что смена сдана.",
 ];
 const current = [
+ "Я через Codex сдал смену.",
+ "Я после проверки CI сдал смену.",
+ "Я из OpenCode сдал смену.",
+ "Мы через API сдали смену.",
+ "Я после работы в Мастерской сдал смену.",
  "Я у себя сдал смену.",
  "Я в проекте сдал смену.",
  "Локальную смену сдал.",
@@ -116,12 +121,12 @@ test("отдельные решения о текущем выходе и пор
     assert.doesNotMatch(stop(msg),/СДАЧА БЕЗ ВЫХОДА/,msg);
     assert.match(stop(msg+" А я сдал смену."),/СДАЧА БЕЗ ВЫХОДА/,msg);
   }
-  for(const msg of current.slice(0,12)){
+  for(const msg of current.slice(0,17)){
     u.начатьХод(root,sid);
     assert.match(stop(msg),/СДАЧА БЕЗ ВЫХОДА/,msg);
   }
   m.поставитьМеткуСдачи(root,sid,["release pending"]);
-  for(const msg of current.slice(0,12)) assert.doesNotMatch(stop(msg),/СДАЧА БЕЗ ВЫХОДА/,msg);
+  for(const msg of current.slice(0,17)) assert.doesNotMatch(stop(msg),/СДАЧА БЕЗ ВЫХОДА/,msg);
   const name=join(state,'smena-sdana-'+sid+'.json'), mark=JSON.parse(readFileSync(name));
   assert.equal(mark.release,false);
   assert.ok(m.когдаСдана(root,sid));
