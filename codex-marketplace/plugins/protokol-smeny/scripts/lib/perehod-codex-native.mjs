@@ -120,7 +120,55 @@ function relevant(prefix) {
 /** История может быть сотни МБ. Держим только один ограниченный управляющий JSONL-элемент.
  * Большие reasoning/tool-output строки пропускаем потоково, а неизвестную огромную управляющую строку не принимаем.
  */
-function* записи(file, review=false) {
+// Match the native history replacement by structure, not merely by its label.
+// Only old tool audio and omitted internal reasoning may disappear. A change
+// to the order, text, arguments, user messages or other output is a real reset.
+function audioReplacement(before, data) {
+  try {
+    const after=data?.replacement_history;
+    if(!Array.isArray(before) || !Array.isArray(after) || data.message!=="" ||
+        data.compaction_response_id || !before.some(x=>x.type==="message" && x.role==="user"))return false;
+    const ids=new Set(after.filter(x=>x.type==="reasoning").map(x=>x.id));
+    if([...ids].some(x=>typeof x!=="string" || !x))return false;
+    const visible=x=>x.type!=="reasoning" || ids.has(x.id);
+    const old=before.filter(visible);
+    if(old.length!==after.length)return false;
+    const audio=p=>p?.type==="input_audio" && typeof p.audio_url==="string" &&
+      /^data:audio\/[^,]+,.+/s.test(p.audio_url) && Object.keys(p).every(k=>k==="type"||k==="audio_url");
+    const harmless=p=>!isDeepStrictEqual(p,{type:"input_text",text:""});
+    let removed=false;
+    for(let i=0;i<old.length;i++){
+      const a=old[i], b=after[i];
+      if(!a || !b || typeof a.type!=="string" || a.type!==b.type)return false;
+      if(a.type==="reasoning"){
+        if(!isDeepStrictEqual({content:null,...a},{content:null,...b}))return false;
+        continue;
+      }
+      if(!["function_call_output","custom_tool_call_output"].includes(a.type) ||
+         !Array.isArray(a.output) || !Array.isArray(b.output)){
+        if(!isDeepStrictEqual(a,b))return false;
+        continue;
+      }
+      if(!isDeepStrictEqual({...a,output:null},{...b,output:null}))return false;
+      const x=a.output.filter(harmless),y=b.output.filter(harmless);
+      if(x.length && x.every(audio) && isDeepStrictEqual(y,[{type:"input_text",text:"[Audio omitted to fit the combined audio limit.]"}])){
+        removed=true;continue;
+      }
+      let j=0;
+      for(const p of x){
+        if(j<y.length && isDeepStrictEqual(p,y[j]))j++;
+        else if(audio(p))removed=true;
+        else return false;
+      }
+      if(j!==y.length)return false;
+    }
+    return removed;
+  }catch{return false;}
+}
+
+function* записи(file, review=false, checkAudio=false) {
+  let history=checkAudio?[]:null, historyBytes=0;
+  const needed=prefix=>history!==null || keep(prefix);
   const keep = text => relevant(text) || (review && text.includes('"type":"McpToolCall"') && text.includes('"type":"item_completed"'));
   const fd = openSync(file, "r");
   try {
@@ -133,22 +181,37 @@ function* записи(file, review=false) {
         const found = chunk.indexOf(10, start), end = found >= 0 && found < count ? found : count;
         const piece = chunk.subarray(start, end);
         if (prefix.length < 8192) prefix = Buffer.concat([prefix, piece.subarray(0, 8192 - prefix.length)]);
-        if (prefix.length >= 8192 && !keep(prefix.toString("utf8"))) { skip = true; parts = []; }
+        if (prefix.length >= 8192 && !needed(prefix.toString("utf8"))) { skip = true; parts = []; }
         if (!skip && !oversized) {
           length += piece.length;
           // A compacted event embeds replacement_history. Its body can be
           // large; retain the ordinary limit for every other control type.
           const largeBoundary = length > 8 * 1024 * 1024 && /^\s*\{"timestamp":"[^"]{1,40}",(?:"ordinal":\d+,)?"type":"compacted","payload":\{/.test(prefix.toString("utf8"));
+          if(length>8*1024*1024 && history!==null && !keep(prefix.toString("utf8"))){
+            history=null;skip=true;parts=[];
+          }
           if (length > (largeBoundary ? 64 : 8) * 1024 * 1024) { oversized = true; parts = []; }
           else parts.push(Buffer.from(piece));
         }
         if (end < count) {
-          if (keep(prefix.toString("utf8"))) {
+          if (needed(prefix.toString("utf8"))) {
             if (oversized) throw new Error("Native control record exceeds bounded parser");
             if (!skip && length) {
               const row = JSON.parse(Buffer.concat(parts, length).toString("utf8"));
               if (length > 8 * 1024 * 1024 && (row.type !== "compacted" || !stamp(row.timestamp))) throw new Error("Invalid compacted record");
-              yield row;
+              if(checkAudio && row.type==="compacted"){
+                const same=stamp(row.timestamp)>0 && audioReplacement(history,row.payload);
+                history=Array.isArray(row.payload?.replacement_history)?row.payload.replacement_history.slice():null;
+                historyBytes=length;
+                if(!same)yield row;
+              }else{
+                if(history!==null && row.type==="response_item"){
+                  historyBytes+=length;
+                  if(historyBytes>80*1024*1024 || history.length>=50000)history=null;
+                  else history.push(row.payload);
+                }
+                if(keep(prefix.toString("utf8")))yield row;
+              }
             }
           }
           parts = []; length = 0; prefix = Buffer.alloc(0); skip = false; oversized = false;
@@ -360,11 +423,13 @@ export function прочестьОкноПереходаCodex(input, { home = pr
     const rel = relative(root, path), stat = lstatSync(path);
     if (!rel || isAbsolute(rel) || rel === ".." || rel.startsWith(".." + sep) || !path.endsWith("-" + id + ".jsonl") ||
         !stat.isFile() || stat.nlink !== 1 || stat.size < 1) return null;
-    rows = записи(path); const meta = rows.next().value;
+    const montage=!identityOnly && existsSync(join(cwd,".codex/montazh/montazh.py"));
+    rows = записи(path,false,montage); const meta = rows.next().value;
     if (meta.type !== "session_meta" || meta.payload?.id !== id || realpathSync.native(meta.payload.cwd) !== cwd) return null;
     const m = meta.payload;
     if ((m.source && typeof m.source !== "string") || m.parent_thread_id || m.forked_from_id || m.attached_to_thread_id) return null;
     let epochAt = Math.max(stamp(m.timestamp ?? meta.timestamp), stamp(input.границаCodex)), thresholdAt = 0, lastUserAt = 0, lastWriteAt = 0, control = null;
+    let deliveryAt=0, deliveryCount=0;
     let used = null, window = null, background = null, cancelled = false, limited = false, delivery = null, lastCommand = null, toolCommand = null, toolChange = null;
     let runtimeRoots = m.runtime_workspace_roots, providerID = m.model_provider;
     let commandState = null, lastWritePath = null, lowAt = 0, ownerAt = 0, cancelledAt=0, undatedStop=false;
@@ -438,7 +503,9 @@ export function прочестьОкноПереходаCodex(input, { home = pr
         if (match) {
           if (since && at > since) incomplete = true;
           lastUserAt = Math.max(lastUserAt, at);
+          if (p.name === "create_thread") deliveryCount++;
           if (p.name === "create_thread" && !delivery) {
+            deliveryAt=at;
             delivery = { sourceID: match[1], text: match[2] };
             if (identityOnly) return { id, cwd, delivery, createdAt: stamp(m.timestamp ?? meta.timestamp) };
           }
@@ -516,7 +583,7 @@ export function прочестьОкноПереходаCodex(input, { home = pr
       model: { id: control.model, providerID }, effort: control.effort, agent: m.agent_role ?? "codex", permissionsFingerprint,
       createdAt: stamp(m.timestamp ?? meta.timestamp), parentID: null,
       sealedUserAt, amendments: since && !incomplete && unmatched===0 ? amendments : null,
-      control, background, cancelled, cancelledAt, undatedStop, limited, delivery, lastCommand, toolCommand, toolChange, lastWritePath, lowAt, ownerAt, beforeThreshold: thresholdAt ? beforeThreshold : null, runtimeWorkspaceRoots: structuredClone(runtimeRoots), transcript: path,
+      control, background, cancelled, cancelledAt, undatedStop, limited, delivery, deliveryAt, deliveryCount, lastCommand, toolCommand, toolChange, lastWritePath, lowAt, ownerAt, beforeThreshold: thresholdAt ? beforeThreshold : null, runtimeWorkspaceRoots: structuredClone(runtimeRoots), transcript: path,
     };
   } catch { return null; } finally { rows?.return(); }
 }

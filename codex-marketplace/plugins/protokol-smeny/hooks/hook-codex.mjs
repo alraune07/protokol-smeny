@@ -349,7 +349,11 @@ try {
   let rejection;
   if(!review&&["PreToolUse","PostToolUse","UserPromptSubmit"].includes(input.hook_event_name)&&input.cwd&&
     (await import("../scripts/lib/review-pair.mjs")).researchProfile(input.cwd)==="external"){
-    const {eventForLine}=await import("../scripts/lib/research-events.mjs");
+    const {eventForLine,началоПродолженияCodex}=await import("../scripts/lib/research-events.mjs");
+    if(input.hook_event_name==="PreToolUse" && !input.agent_id) {
+      const current=realpathSync.native(input.cwd);
+      await началоПродолженияCodex(input,knownRoots.some(rule=>trustedEntry(rule,current,input)));
+    }
     for(const entry of входыПрибора(input)){
       const why=eventForLine(entry,registerWeb);
       if(why){rejection={hookSpecificOutput:{hookEventName:"PreToolUse",permissionDecision:"deny",permissionDecisionReason:why}};break}
