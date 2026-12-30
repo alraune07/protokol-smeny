@@ -80,7 +80,7 @@ test('local inventory binds bytes and both test suites',t=>{
  assert.ok(checkInventoryCorrection(x.dir,x.source,v3,new Set([code,added]),x.root,new Set([both.command])));
  rmSync(join(x.root,added));x.write(spec,x.data.get(spec));
  save(x.source,target);assert.ok(check());
- for(const content of [extra,first+"test.only('x',()=>{});\n"]){
+ for(const content of [extra,first.replace('ok(value)','ok(false)')+extra,first+"test.only('x',()=>{});\n"]){
    const bad=new Map(x.data);bad.set(spec,content);x.write(spec,content);
    const v=x.manifest(bad);save(x.source,v);assert.throws(()=>check(v),/Старые тесты|отключена/);
  }
