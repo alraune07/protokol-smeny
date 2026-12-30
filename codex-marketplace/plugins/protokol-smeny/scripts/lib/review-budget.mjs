@@ -182,18 +182,59 @@ function delivered(t,client){
   if(t.ordinaryExit===true)return result&&idOK(t.firstResultID)&&handoffHash(t.readHandoff);
   return t.requiresRead===true&&t.ordinaryExit===undefined&&t.firstResultAt===undefined;
 }
+// An older Codex request can be retired by the router after compaction
+// before it ever reserves a create call. It cannot transfer a later package.
+// This only classifies immutable records; it never creates or retires one.
+function retiredBeforePackage(t,tickets,created,client) {
+  if(client!=="codex" || t.client!==client || t.mode!=="context" ||
+     t.phase!=="not-created" || t.action!=="cancelled" ||
+     t.reason!=="unused-request-before-compact" || !validMillis(created) ||
+     !validMillis(t.exitAt) || t.exitAt>=created)return false;
+  const fields=new Set(["action","key","sourceID","cwd","model","effort","agent",
+    "permissionsFingerprint","exitAt","mode","client","knowledgeTransfer",
+    "prompt","fresh","archive","phase","epoch","sourceTranscript","projectID","reason",
+    "ordinaryExit","ordinaryHandoff","rearmed"]);
+  if(("ordinaryExit" in t || "ordinaryHandoff" in t) &&
+     (t.ordinaryExit!==true || !handoffHash(t.ordinaryHandoff)))return false;
+  if("rearmed" in t && t.rearmed!==true)return false;
+  if(Object.keys(t).some(k=>!fields.has(k)) || t.fresh!==true || t.archive!==false ||
+     t.agent!=="codex" || t.prompt!=="Войди в смену." || !idOK(t.sourceID) ||
+     !handoffHash(t.permissionsFingerprint) || !handoffHash(t.knowledgeTransfer) ||
+     !idOK(t.model?.id) || !idOK(t.model?.providerID) || !idOK(t.effort) ||
+     typeof t.epoch!=="string" || !/^\d+$/.test(t.epoch) || !validMillis(Number(t.epoch)) || Number(t.epoch)>t.exitAt ||
+     typeof t.sourceTranscript!=="string" || !t.sourceTranscript.endsWith("-"+t.sourceID+".jsonl") ||
+     ("projectID" in t && !idOK(t.projectID)))return false;
+  const proof=tickets.find(x=>x.r===t);
+  if(!proof || !(proof.modified>=t.exitAt && proof.modified<created))return false;
+  const attempt=hashEvent("codex-desktop-create:"+t.key);
+  const reservation=hashEvent(JSON.stringify(["source",client,t.cwd,t.sourceID]));
+  return !tickets.some(({r,name})=>{
+    if(r===t)return false;
+    if(name==="perehod-"+attempt+".json" || r.key===t.key)return true;
+    if(r.sourceID===t.sourceID && !r.action && ["unknown","failed","created","prompted"].includes(r.phase))return true;
+    if(name!=="perehod-"+reservation+".json" &&
+       !(r.sourceID===t.sourceID && !r.action && (r.phase==="creating" || r.phase==="source-reserved")))return false;
+    // A real subsequent delivery belongs to its own record. The normal
+    // recipient walk still verifies its identity and the complete chain.
+    return !tickets.some(({r:next})=>next.sourceID===t.sourceID && next.key===r.key &&
+      next.mode==="context" && next.exitAt>=created && delivered(next,client) &&
+      (r.phase==="source-reserved" || (r.phase==="creating" && idOK(r.callID) && r.callID===next.callID)));
+  });
+}
+
 function recipient(root,pkg,client,created){
   let key="",ordinary=false;
   const endpoint=session=>({session,key,transferred:!!key,ordinary});
   const dir=join(root,".protokol","sostoyanie");
   if(!existsSync(dir))return endpoint(pkg.owner);
   if(relative(realpathSync.native(dir),dir))return null;
-  const rows=[];
+  const rows=[],tickets=[];
   for(const name of readdirSync(dir)){
     if(!/^perehod-[0-9a-f]{64}\.json$/.test(name))continue;
     const path=join(dir,name),st=lstatSync(path);
     if(!st.isFile()||st.isSymbolicLink()||st.nlink!==1||st.size>16384)return null;
     const r=JSON.parse(readFileSync(path,"utf8"));
+    tickets.push({r,name,modified:st.mtimeMs});
     if(!r.action||r.mode!=="context")continue;
     if(r.key!==name.slice(8,-5)||r.cwd!==root||!Number.isSafeInteger(r.exitAt))return null;
     rows.push(r);
@@ -202,7 +243,8 @@ function recipient(root,pkg,client,created){
   const visited=new Set();
   while(!visited.has(source)){
     visited.add(source);
-    const candidates=rows.filter(r=>r.sourceID===source&&r.exitAt>after);
+    const candidates=rows.filter(r=>r.sourceID===source&&r.exitAt>after &&
+      !retiredBeforePackage(r,tickets,created,client));
     if(!candidates.length)return endpoint(source);
     const sent=candidates.filter(r=>r.phase!=="not-created"||r.action!=="cancelled"||
       r.reason!=="owner-withdrawn-undispatched-after-compact"||"successorID" in r||"callID" in r||
