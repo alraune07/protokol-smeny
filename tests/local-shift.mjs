@@ -45,6 +45,9 @@ test('local handoff keeps the index and archives the journal without approving a
   const run=(...extra)=>spawnSync(process.execPath,[join(root,'scripts/vyhod.mjs'),'--сессия',id,'--сдаю',...extra],{cwd:dir,env,encoding:'utf8',windowsHide:true});
   const state=join(dir,'.protokol/sostoyanie'), receipt=join(state,'smena-sdana-'+id+'.json');
   assert.notEqual(run().status,0);assert.equal(existsSync(receipt),false);
+  put('docs/HANDOFF.md','   ');записатьДействие(dir,id,'правка','docs/HANDOFF.md',{код:false});
+  assert.notEqual(run().status,0);assert.equal(existsSync(receipt),false);
+  assert.equal(readFileSync(join(dir,'log.md'),'utf8'),'unfinished work\n');
   put('docs/HANDOFF.md','Current mission and next action');записатьДействие(dir,id,'правка','docs/HANDOFF.md',{код:false});
   put('code.js','staged');git('add','code.js');put('code.js','pending');записатьДействие(dir,id,'правка','code.js',{код:true});
   const index=()=>readFileSync(join(dir,'.git/index'));const before=index();

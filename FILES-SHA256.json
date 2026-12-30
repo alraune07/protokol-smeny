@@ -93,7 +93,7 @@
   "claude-marketplace/plugins/protokol-smeny/scripts/postavit.mjs": "75303b9d5c0e3550f7fde567256d92b4c56b6e0a00d6630da8d80acf2c68f727",
   "claude-marketplace/plugins/protokol-smeny/scripts/proverki.mjs": "1dfbf2d452185006acdda8ad5ce3cfea11db499a10f224a83c6b510ffecf1d90",
   "claude-marketplace/plugins/protokol-smeny/scripts/vhod.mjs": "63ab95bbd065d1a7edcb93e79252a2c02c2917529891559ad8402c5548bed315",
-  "claude-marketplace/plugins/protokol-smeny/scripts/vyhod.mjs": "5443ad801232e851fcf941ca854493f6de348c573004a3dc48cc14c841beef7c",
+  "claude-marketplace/plugins/protokol-smeny/scripts/vyhod.mjs": "00bee585edacaa1cf97185c19983d545525650cc7c3634b2c9984e84234c9d81",
   "claude-marketplace/plugins/protokol-smeny/scripts/znaem.mjs": "d3d7b50ddf57f6d3e340a6728294c7be91eb4b609e693244b00e7b711f18ad0e",
   "claude-marketplace/plugins/protokol-smeny/shablon-proekta/.claude/settings.json": "cbd440688340da11bc71b98745830a05ca88d4d52953e85a170203e336889fda",
   "claude-marketplace/plugins/protokol-smeny/shablon-proekta/PROCHTI.md": "f6acb15ca2f29babb03b79f0d3979b74fa0bc297c0914fe14c6897660ef08a00",
@@ -198,7 +198,7 @@
   "codex-marketplace/plugins/protokol-smeny/scripts/postavit.mjs": "75303b9d5c0e3550f7fde567256d92b4c56b6e0a00d6630da8d80acf2c68f727",
   "codex-marketplace/plugins/protokol-smeny/scripts/proverki.mjs": "1dfbf2d452185006acdda8ad5ce3cfea11db499a10f224a83c6b510ffecf1d90",
   "codex-marketplace/plugins/protokol-smeny/scripts/vhod.mjs": "63ab95bbd065d1a7edcb93e79252a2c02c2917529891559ad8402c5548bed315",
-  "codex-marketplace/plugins/protokol-smeny/scripts/vyhod.mjs": "5443ad801232e851fcf941ca854493f6de348c573004a3dc48cc14c841beef7c",
+  "codex-marketplace/plugins/protokol-smeny/scripts/vyhod.mjs": "00bee585edacaa1cf97185c19983d545525650cc7c3634b2c9984e84234c9d81",
   "codex-marketplace/plugins/protokol-smeny/scripts/znaem.mjs": "d3d7b50ddf57f6d3e340a6728294c7be91eb4b609e693244b00e7b711f18ad0e",
   "codex-marketplace/plugins/protokol-smeny/shablon-proekta/.claude/settings.json": "cbd440688340da11bc71b98745830a05ca88d4d52953e85a170203e336889fda",
   "codex-marketplace/plugins/protokol-smeny/shablon-proekta/PROCHTI.md": "f6acb15ca2f29babb03b79f0d3979b74fa0bc297c0914fe14c6897660ef08a00",
@@ -209,7 +209,7 @@
   "tests/history-0.12.34/owner-clients.mjs.txt": "c27a14d5f9876f5b46ac8c1101e7596ebabd0fbbb4a3533d4e64d082f3babe86",
   "tests/history-0.12.34/owner-event.mjs.txt": "25e7920cebe4a271584666842131b3bda52e841636a972d0c9c30104441c7b82",
   "tests/history-0.12.34/owner-legacy.mjs.txt": "fb727d4928657856e17de8af41647790823421af1e9156cf2a01075039a79d4a",
-  "tests/local-shift.mjs": "32626741363681bcd4012a55a1ac65465aea74e17444c0897da24ad81d8478e2",
+  "tests/local-shift.mjs": "a03909495ed39a78daa6e40374af41b78ee206799b723002ef573194cb96247d",
   "tests/package-review.mjs": "c795d20dd9666c949da21e8dcb248f7320a64670efc6eb912bdf821877a4e779",
   "tests/search-status.mjs": "3d09ee690f6f085dda552a4062a0f7d46be6f4e92be63e3decbf96ecfcb7be77"
 }
