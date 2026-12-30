@@ -127,11 +127,16 @@ export function путьМеткиСдачи(линия, дом, сессия = 
 }
 
 /** Ставит метку сдачи. Выход зовёт это ТОЛЬКО при полной зелени с `--сдаю`. */
-export function поставитьМеткуСдачи({ линия, дом, голова = "", заголовок = "", когда = new Date() }) {
+export const МЕСТНАЯ_СДАЧА = true;
+export function поставитьМеткуСдачи({ линия, дом, голова = "", заголовок = "", когда = new Date(), местная = false, остаток = [] }) {
   const путь = путьМеткиСдачи(линия, дом);
   mkdirSync(dirname(путь), { recursive: true });
   const сессия = process.env.OPENCODE_SESSION_ID || process.env.CODEX_THREAD_ID || "";
-  const данные = JSON.stringify({ когда: new Date(когда).toISOString(), голова: String(голова), заголовок: String(заголовок),
+  // The handoff is an acknowledgement for this workspace only. Publication
+  // is independently authorised against the exact release commit.
+  const долги = местная ? { местная: true, release: false, публикация: "не проверялась",
+    остаток: Array.isArray(остаток) ? остаток.map(x => String(x).slice(0, 420)).slice(0, 40) : [] } : {};
+  const данные = JSON.stringify({ ...долги, когда: new Date(когда).toISOString(), голова: String(голова), заголовок: String(заголовок),
     ...(сессия ? { сессия, корень: realpathSync(process.cwd()) } : {}) }, null, 1) + "\n";
   writeFileSync(
     путь,

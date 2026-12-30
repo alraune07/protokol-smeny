@@ -236,7 +236,7 @@ export function мирИзЗаписиCodex({ сессия, cwd, turn, observe, 
       if (элемент?.type !== "UserMessage" || !Array.isArray(элемент.content)) continue;
       const текст = элемент.content.filter((ч) => ч.type === "text").map((ч) => ч.text).join(" ").trim();
       const служебное = /^<(?:hook_prompt|codex_delegation|cross-session-message|environment_context)\b/i.test(текст);
-      if (служебное || (текст ? !подходитЗадание(текст) : !элемент.content.some((ч) => /image/i.test(ч.type)))) continue;
+      if (служебное || (элемент.content.length === 1 && statusOnly(текст)) || (текст ? !подходитЗадание(текст) : !элемент.content.some((ч) => /image/i.test(ч.type)))) continue;
       задание = Math.max(задание, когда);
     }
     return источники.length ? { задание, походы, источники } : { задание, походы };
@@ -245,4 +245,9 @@ export function мирИзЗаписиCodex({ сессия, cwd, turn, observe, 
   } finally {
     if (fd !== undefined) closeSync(fd);
   }
+}
+
+
+export function statusOnly(value){
+ return typeof value==="string" && /^(?:как дела|как ид[её]т работа|что по статусу|как продвигается работа|на каком этапе|что с прогрессом|какой статус|как успехи|где мы|что происходит|статус)\s*\?+$/iu.test(value.trim());
 }

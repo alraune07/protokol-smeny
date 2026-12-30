@@ -18,9 +18,9 @@ const deny=reason=>({hookSpecificOutput:{hookEventName:"PreToolUse",permissionDe
 const failed="Не удалось подтвердить вызов ревизора. Запуск удержан, обычная работа доступна.";
 const defaults={
   красный:["(^|/)(?:scripts|hooks|auth|security|billing|migrations|deploy|[.]github|[.]woodpecker|[.]protokol|[.]codex|[.]claude|[.]opencode)(/|$)",
-    "(^|/)(?:AGENTS|CLAUDE)[.]md$","(?:^|/)(?:package(?:-lock)?[.]json|[.]env.*|Dockerfile)$"],
+    "(^|/)(?:AGENTS|CLAUDE|SKILL)[.]md$","(?:^|/)(?:package(?:-lock)?[.]json|[.]env.*|Dockerfile)$"],
   жёлтый:["^(src|apps|packages|tests)/.*[.](?:js|jsx|mjs|ts|tsx|py|css)$"],
-  зелёный:["^(?:docs|notes)/[^/]+[.]md$","^README[.]md$"]
+  зелёный:["^(?:docs|notes)/(?:[^./][^/]*/)*[^./][^/]*[.]md$","^README[.]md$"]
 };
 
 export function rank(files,rules=defaults) {
@@ -44,14 +44,20 @@ export function packageRisk(root,commit) {
     const deadline=performance.now()+4500;
     const branch=веткаСудья(root,deadline);
     if(!branch)return 2;
-    const files=путиПакета(root,branch,deadline);
+    // Draft review covers the workspace. Publication uses the exact immutable
+    // change from the trusted base, including deletions and both sides of renames.
+    const files=commit===undefined ? путиПакета(root,branch,deadline) : [];
     if(!files)return 2;
-    if(commit){
+    if(commit!==undefined){
       if(!/^[a-f0-9]{40}$/.test(commit))return 2;
-      const diff=execFileSync("git",["--no-replace-objects","-C",root,"diff","--no-renames","-z","--name-status",branch+"..."+commit,"--"],
+      const diff=execFileSync("git",["--no-replace-objects","-C",root,"diff","--no-ext-diff","--no-textconv","--no-renames","-z","--raw",branch+"..."+commit,"--"],
         {windowsHide:true,encoding:"utf8",timeout:3500,stdio:["ignore","pipe","ignore"]}).split("\0");
-      if(diff.length===1)return 2;
-      for(let i=0;i+1<diff.length;i+=2)files.push({путь:diff[i+1],удалён:diff[i]==="D"});
+      if(diff.pop()!=="" || !diff.length || diff.length%2)return 2;
+      for(let i=0;i<diff.length;i+=2){
+        if(!/^:(?:000000|100644) 100644 [0-9a-f]+ [0-9a-f]+ [AM]$/.test(diff[i]) ||
+           !diff[i+1] || diff[i+1].includes("\uFFFD"))return 2;
+        files.push({путь:diff[i+1],удалён:false});
+      }
     }
     const rules=настройкиСудьи(root,deadline,branch)?.уровни_риска;
     return rank(files,rules??defaults);

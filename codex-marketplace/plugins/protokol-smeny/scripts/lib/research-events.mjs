@@ -24,7 +24,7 @@ export function eventForLine(input,register,home=homedir()){
  const tool=input.tool_name,t=input.tool_input??{},r=input.tool_response;
  const write=event==='PreToolUse'&&целиКода(input).length&&судить(input,root,{});
  if(!/^[a-z0-9_-]{8,80}$/i.test(id??''))return write?'Не определён сеанс проверки опыта':null;
- if(event==='UserPromptSubmit'){начатьХод(state,id);return}
+ if(event==='UserPromptSubmit'){if(!началоХода(state,id)||!statusOnly(input.prompt)||input.attachments?.length||input.images?.length)начатьХод(state,id);return}
  if(event==='PostToolUse'&&!input.error&&!r?.isError&&!r?.error&&!r?.interrupted&&(r?.exit_code==null||r.exit_code===0)){
    const docs=/^mcp__context7__/i.test(tool)?docsLibrary(tool,t,r):'';
    if(docs)записатьДействие(state,id,'справочник',docs,{docs});
@@ -46,4 +46,9 @@ export function eventForLine(input,register,home=homedir()){
  if(!началоХода(state,id))return 'ДО ПРАВКИ: сначала начни поручение в этом сеансе и сверь источники.';
 
  return судитьМир(input,root,{context7:false,pythonContext7:true},id,true,state);
+}
+
+
+export function statusOnly(value){
+ return typeof value==="string" && /^(?:как дела|как ид[её]т работа|что по статусу|как продвигается работа|на каком этапе|что с прогрессом|какой статус|как успехи|где мы|что происходит|статус)\s*\?+$/iu.test(value.trim());
 }

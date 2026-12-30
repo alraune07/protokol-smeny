@@ -5,6 +5,14 @@ import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
+// Node 24 realpathSync can throw EISDIR for a Windows extended drive
+// path supplied by Desktop. Resolve the file itself before comparing roots.
+function physicalCodexPath(value) {
+  if (process.platform === "win32" && typeof value === "string" && /^\\\\\?\\[A-Za-z]:\\/.test(value))
+    return realpathSync.native(value);
+  return realpathSync(value);
+}
+
 let контрактЛиний = null;
 try {
   const [линия, сдача] = await Promise.all([import("./liniya.mjs"), import("./sdacha-smeny.mjs").catch(() => import("./lib/sdacha-smeny.mjs"))]);
@@ -138,8 +146,8 @@ export function строкиСвоегоОкна(вход) {
       if (кандидаты.length === 1) файл = кандидаты[0];
     }
     if (!файл) return null;
-    const путь = realpathSync(файл.startsWith("file:") ? fileURLToPath(файл) : файл);
-    const хранилище = realpathSync(resolve(process.env.CODEX_HOME || resolve(homedir(), ".codex"), "sessions"));
+    const путь = physicalCodexPath(файл.startsWith("file:") ? fileURLToPath(файл) : файл);
+    const хранилище = physicalCodexPath(resolve(process.env.CODEX_HOME || resolve(homedir(), ".codex"), "sessions"));
     const от = relative(хранилище, путь);
     if (!от || от === ".." || от.startsWith(".." + sep) || isAbsolute(от) || !путь.endsWith("-" + вход.session_id + ".jsonl")) return null;
     fd = openSync(путь, "r");
@@ -151,7 +159,7 @@ export function строкиСвоегоОкна(вход) {
     if (конец < 0) return null;
     const meta = JSON.parse(заголовок.subarray(0, конец).toString("utf8"));
     if (meta.type !== "session_meta" || meta.payload?.id !== вход.session_id ||
-        relative(realpathSync(meta.payload.cwd), realpathSync(вход.cwd)) !== "") return null;
+        relative(physicalCodexPath(meta.payload.cwd), physicalCodexPath(вход.cwd)) !== "") return null;
     const хвост = Buffer.alloc(Math.min(stat.size, 2 * 1024 * 1024));
     const начало = stat.size - хвост.length;
     const длина = readSync(fd, хвост, 0, хвост.length, начало);
@@ -233,10 +241,10 @@ export function снимокПорогаCodex(вход) {
   const память = памятьCodex(вход, запись);
   if (!память || память.занято < память.порог) return null;
   const hash = value => createHash("sha256").update(value).digest("hex");
-  const cwd = realpathSync(вход.cwd);
+  const cwd = physicalCodexPath(вход.cwd);
   const dir = resolve(cwd, ".codex-checkpoints");
   mkdirSync(dir, { recursive: true, mode: 0o700 });
-  if (relative(dir, realpathSync(dir)) !== "") throw new Error("Каталог снимка перенаправлен");
+  if (relative(dir, physicalCodexPath(dir)) !== "") throw new Error("Каталог снимка перенаправлен");
   const id = hash(вход.session_id);
   const point = resolve(dir, "zhurnal-codex-" + id + ".md");
   // Граница могла давно уйти за хвост счётчика. Ищем настоящее событие назад до начала файла.
@@ -285,7 +293,7 @@ function границаПорогаCodex(вход, transcript) {
   let date = Date.parse(compact);
   try {
     const hash = value => createHash("sha256").update(value).digest("hex");
-    const cwd = realpathSync(вход.cwd);
+    const cwd = physicalCodexPath(вход.cwd);
     const home = process.env.CODEX_HOME || resolve(homedir(), ".codex");
     const events = resolve(home, "protokol-codex-data", hash(process.platform === "win32" ? cwd.toLowerCase() : cwd), hash(вход.session_id), "события.jsonl");
     const s = lstatSync(events);
@@ -298,7 +306,7 @@ function границаПорогаCodex(вход, transcript) {
       if (Number.isFinite(time) && (!Number.isFinite(date) || time > date)) date = time;
     }
   } catch { /* Нет нативного журнала обёртки — остаётся граница своей стенограммы. */ }
-  const cwd = realpathSync(вход.cwd);
+  const cwd = physicalCodexPath(вход.cwd);
   const key = createHash("sha1").update(cwd.replaceAll("\\", "/").replace(/\/+$/, "").toLowerCase()).digest("hex").slice(0, 12);
   const traces = [resolve(cwd, ".claude/sled-hooka-szhatiya.log")];
   if (контрактЛиний?.слово(cwd) === "sonentis") traces.push(resolve(dirname(контрактЛиний.путьСдачи("sonentis", homedir())), "sled-" + key + ".log"));
@@ -367,7 +375,7 @@ export function напомнитьПорогCodex(итог, вход) {
 /** Подавление подсказки — лишь по квитанции настоящего выхода своего UUID и проекта, не общей дате линии. */
 function свояСдачаCodex(вход, epoch) {
   try {
-    const cwd = realpathSync(вход.cwd);
+    const cwd = physicalCodexPath(вход.cwd);
     const line = контрактЛиний?.слово(cwd);
     if (!["sonentis", "redaktum"].includes(line)) return false;
     if (!/^[A-Za-z0-9_-]{1,160}$/.test(вход.session_id)) return false;

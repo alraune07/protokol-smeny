@@ -107,9 +107,12 @@ export function порогВзят(путьЗаписи, н, вход = { transc
 const файлСдачи = (корень, сессия) => join(папкаСостояния(корень), `smena-sdana-${чистыйНомер(сессия)}.json`);
 
 /** Метку сдачи ставит ТОЛЬКО зелёный выход с --сдаю (protokol-vyhod); агенту запись в папку состояния заперта. */
-export function поставитьМеткуСдачи(корень, сессия) {
+export function поставитьМеткуСдачи(корень, сессия, остаток = null) {
   if (!чистыйНомер(сессия)) return false;
-  writeFileSync(файлСдачи(корень, сессия), JSON.stringify({ когда: Date.now() }), "utf8");
+  writeFileSync(файлСдачи(корень, сессия), JSON.stringify({
+    когда: Date.now(),
+    ...(Array.isArray(остаток) ? { местная: true, release: false, остаток } : {}),
+  }), "utf8");
   return true;
 }
 
