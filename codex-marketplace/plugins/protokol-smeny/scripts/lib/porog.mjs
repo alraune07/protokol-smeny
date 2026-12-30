@@ -175,18 +175,25 @@ function прежнийМомент(слова, начало) {
 }
 
 function своёЗаявлениеСмены(п, м, начало) {
-  // The speaker outside a parenthesis does not own the report inside.
-  // Keep the entire prefix when the parenthesis has already closed.
-  const контекст = п.slice(Math.max(0, м.index - 220), м.index);
-  let глубина = 0, граница = 0;
-  for (let i = контекст.length - 1; i >= 0; i--) {
-    if (контекст[i] === ")") глубина++;
-    if (контекст[i] === "(") {
-      if (!глубина) { граница = i + 1; break; }
-      глубина--;
-    }
+  // Keep the open clauses only. A closed aside has its own subjects.
+  const уровни = [""];
+  for (const знак of п.slice(Math.max(0, м.index - 220), м.index)) {
+    if (знак === "(") уровни.push("");
+    else if (знак === ")" && уровни.length > 1) {
+      уровни.pop();
+      уровни[уровни.length - 1] += " ";
+    } else уровни[уровни.length - 1] += знак;
   }
-  const слева = контекст.slice(граница);
+  // Retain the outer subject and time for an aside with an implicit
+  // subject. Only an independent actor inside the aside starts a report.
+  let слева = уровни[0];
+  for (const дополнение of уровни.slice(1)) {
+    const внутри = дополнение.trim();
+    const явныйАвтор = /(?:^|\s)(?:я|мы|он|она|они|агент|сосед\p{L}*|коллег\p{L}*|исполнитель|команда|ревизор|линия)(?!\p{L})/iu.test(внутри) ||
+    /^(?:[\p{Lu}][\p{L}\d-]*)(?:\s+(?:уже|повторно|штатно|успешно|снова))*\s*[:—–]?$/u.test(внутри) ||
+    /^(?:в\s+)?\d\d?:\d\d\s+[\p{Lu}][\p{L}\d-]*/u.test(внутри);
+    слева = явныйАвтор ? дополнение : слева + " " + дополнение;
+  }
   const справа = п.slice(м.index + м[0].length, м.index + м[0].length + 150);
   // Keep the subject in a short “name — report” heading only.
   const заголовок = слева.match(/(?:^|[,;|])\s*([\p{L}\d-]+)\s+[—–]\s*$/u)?.[1];

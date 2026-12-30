@@ -9,6 +9,11 @@ const folder=fileURLToPath(new URL('../codex-marketplace/plugins/protokol-smeny/
 const mod=name=>import(pathToFileURL(join(folder,name+'.mjs')));
 const m=await mod('porog');
 const earlier = [
+ "Я проверил журнал (там другой агент (после проверки) сдал смену).",
+ "Другой агент (я уточнил) сдал смену.",
+ "Вчера я закончил работу (сдал смену в 06:29).",
+ "Вчера я ушёл (сдал смену в 06:29).",
+ "Вчера я ушёл (после проверки CI сдал смену).",
  "Я проверил журнал (там другой агент сдал смену).",
  "Я проверил отчёт (Спутник сдал смену).",
  "Я проверил журнал (после теста (повтор) агент сдал смену).",
@@ -48,6 +53,9 @@ const earlier = [
  "Итог смены: пакет закрыт.", "Смена соседей закрыта.", "Я не сказал, что смена сдана.",
 ];
 const current = [
+ "Я (коллега сдал смену вчера) сегодня закрыл смену.",
+ "Я закончил работу (после проверки CI сдал смену).",
+ "Я закончил работу (после проверки Codex сдал смену).",
  "Я через Codex сдал смену.",
  "Я после проверки CI сдал смену.",
  "Я из OpenCode сдал смену.",
@@ -121,17 +129,17 @@ test("отдельные решения о текущем выходе и пор
     assert.equal(s.includes("ПОРОГ ПАМЯТИ"),high,msg+" "+s);
   }
   u.начатьХод(root,sid);
-  for(const msg of earlier.slice(0,13)){
+  for(const msg of earlier.slice(0,18)){
     u.начатьХод(root,sid);
     assert.doesNotMatch(stop(msg),/СДАЧА БЕЗ ВЫХОДА/,msg);
     assert.match(stop(msg+" А я сдал смену."),/СДАЧА БЕЗ ВЫХОДА/,msg);
   }
-  for(const msg of current.slice(0,17)){
+  for(const msg of current.slice(0,20)){
     u.начатьХод(root,sid);
     assert.match(stop(msg),/СДАЧА БЕЗ ВЫХОДА/,msg);
   }
   m.поставитьМеткуСдачи(root,sid,["release pending"]);
-  for(const msg of current.slice(0,17)) assert.doesNotMatch(stop(msg),/СДАЧА БЕЗ ВЫХОДА/,msg);
+  for(const msg of current.slice(0,20)) assert.doesNotMatch(stop(msg),/СДАЧА БЕЗ ВЫХОДА/,msg);
   const name=join(state,'smena-sdana-'+sid+'.json'), mark=JSON.parse(readFileSync(name));
   assert.equal(mark.release,false);
   assert.ok(m.когдаСдана(root,sid));
