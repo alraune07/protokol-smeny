@@ -296,3 +296,18 @@ test('native close records the current interval only',()=>{
  assert.equal(packages.закрытьПакет(root,'release').ок,true);
  assert.ok(Date.parse(read().закрытКогда)>=Date.parse(read().открытКогда));
 });
+
+test('long numbers are not revisions, labelled commit references still collapse',()=>{
+ const root=setup('numeric-parameters');
+ const ask=text=>budgetHook(call(root,'blind',text),'codex');
+ admit(ask('Check timeout handling at 1000000 milliseconds'));
+ admit(ask('Check timeout handling at 2000000 milliseconds'));
+ held(ask('Check timeout handling at 1000000 milliseconds, after correction'));
+ admit(ask('Граница целого 2147483647'));
+ admit(ask('Граница целого 2147483648'));
+ held(ask('Граница целого 2147483648, commit 12345678'));
+ held(ask('Граница целого 2147483648, SHA: 1cc8aa86'));
+ admit(ask('Перенос файла из A в B'));
+ held(ask('Перенос файла из A в B после исправления 1cc8aa86'));
+ assert.equal(reviewStatus(lineId(root)).reviews.length,5);
+});
