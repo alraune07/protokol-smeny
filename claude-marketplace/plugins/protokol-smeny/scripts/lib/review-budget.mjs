@@ -317,7 +317,8 @@ function reviewIdentity(text){
     .replace(/(?<![\p{L}\p{N}])-(?=[0-9])/gu," minus ")
     .replace(/(?<=\d)[.,](?=\d)/gu," decimal ")
     .replace(/<=|≤/gu," lte ").replace(/>=|≥/gu," gte ")
-    .replace(/!=|≠/gu," neq ").replace(/</gu," lt ").replace(/>/gu," gt ")
+    .replace(/!==/gu," strictneq ").replace(/===/gu," stricteq ")
+    .replace(/==/gu," eq ").replace(/!=|≠/gu," neq ").replace(/</gu," lt ").replace(/>/gu," gt ")
     .replace(/&&|∧/gu," logicaland ").replace(/\|\||∨/gu," logicalor ")
     .match(/[\p{L}\p{N}]+/gu)??[];
   const noise=/^(?:the|a|an|in|of|to|on|for|and|please|review|verify|check|again|risk|risks|specific|additional|extra|new|challenge|blind|version|commit|риск(?:а|и|ов)?|дополнительн(?:ая|ый|ую|о)|повторн(?:ая|ый|ую|о)|нов(?:ая|ый|ую)|проверь(?:те)?|провер(?:ка|ку|ить)|пожалуйста|еще|раз|версия|коммит|на|при|из|и|с|по|для|в|после|обновленн(?:ый|ой)|v\d+)$/u;
@@ -337,8 +338,9 @@ function reviewIdentity(text){
 // already registered worktree, never a release right or a project identity.
 function localReviewScope(root,line,input){
   const primary=reviewScope(root,line);
+  if(!existsSync(join(root,".git")))return primary;
   const a=input.tool_input??{};
-  const text=[input.cwd,a.message,a.prompt,a.description].filter(v=>typeof v==="string").join("\n").replace(/\\/g,"/");
+  const text=[input.cwd===root?"":input.cwd,a.message,a.prompt,a.description].filter(v=>typeof v==="string").join("\n").replace(/\\/g,"/");
   if(!text.includes(root.replace(/\\/g,"/")+"/")&&!/[a-f0-9]{40}/i.test(text)&&
      !/(?:[A-Za-z]:|^|\s)\/[^\s]+\/[^\s]+/m.test(text))return primary;
   const list=execFileSync("git",["--no-replace-objects","-C",root,"worktree","list","--porcelain","-z"],

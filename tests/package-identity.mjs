@@ -450,3 +450,41 @@ test('negation is retained before protecting dotted and underscored identifiers'
  }
  assert.equal(reviewStatus(lineId(root)).reviews.length,8);
 });
+
+test('standalone configured project without Git accepts each role and rejects redelivery',()=>{
+ const root=cwd('standalone');
+ mkdirSync(join(root,'.protokol','sostoyanie'),{recursive:true});
+ put(join(root,'.protokol/nastroyki.json'),{проект:'standalone'});
+ for(const role of ['blind','challenge']){
+  const event=call(root,role,'Check /tmp/folder/file.txt without a Git worktree');
+  admit(budgetHook(event,'codex'));
+  held(budgetHook(event,'codex'));
+ }
+ assert.equal(reviewStatus(lineId(root)).reviews.length,2);
+});
+test('operator length, order and strictness distinguish independent questions',()=>{
+ const root=setup('strict-equality');
+ const ask=text=>budgetHook(call(root,'blind','Check accepting values when '+text),'codex');
+ for(const op of ['==','===','!=','!==','<','<=','>','>=']){
+  admit(ask('user '+op+' null')); held(ask('user'+op+'null!!!'));
+ }
+ assert.equal(reviewStatus(lineId(root)).reviews.length,8);
+});
+test('fast forward validates the incoming tree and keeps receiver policy separate',async()=>{
+ const {reviewedCheckout}=await import(pathToFileURL(join(host,'scripts/lib/review-pair.mjs')));
+ const root=setup('two-copies'), dir=join(home,'approved-copy');
+ git(root,'add','.claude/liniya');git(root,'commit','-qm','register fixture');
+ git(root,'worktree','add','-qb','checked',dir,'release');
+ git(root,'update-ref','refs/remotes/origin/release','HEAD');
+ git(dir,'commit','-qm','incoming','--allow-empty');
+ const sha=git(dir,'rev-parse','HEAD');
+ assert.throws(()=>reviewedCheckout(root,sha));
+ git(root,'update-ref','refs/remotes/origin/checked',sha);
+ assert.equal(reviewedCheckout(root,sha),realpathSync.native(dir));
+ for(const folder of [dir,root]){
+  const file=join(folder,'other');writeFileSync(file,'changed');
+  assert.throws(()=>reviewedCheckout(root,sha));rmSync(file);
+ }
+ git(root,'update-ref','refs/remotes/origin/release',sha);
+ assert.throws(()=>reviewedCheckout(root,sha));
+});

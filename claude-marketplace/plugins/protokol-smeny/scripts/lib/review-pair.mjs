@@ -262,6 +262,38 @@ function readReviewFile(path){
 }
 
 function deny(reason){return {hookSpecificOutput:{hookEventName:'PreToolUse',permissionDecision:'deny',permissionDecisionReason:'Выпуск удержан. '+reason+' '+guide}}}
+// Check the accepted checkout before a fast-forward. Only the receiver is
+// used for branch policy. The incoming checkout must be clean and published.
+export function reviewedCheckout(receiver,commit){
+  const root=real(receiver);
+  const local=(cwd,...args)=>git(cwd,"--no-replace-objects",...args);
+  const head=local(root,"rev-parse","HEAD");
+  if(head===commit)return root;
+  const branch=local(root,"branch","--show-current");
+  const common=cwd=>real(local(cwd,"rev-parse","--path-format=absolute","--git-common-dir"));
+  const clean=cwd=>!local(cwd,"status","--porcelain=v1","--untracked-files=normal","--ignore-submodules=none")&&
+    local(cwd,"ls-files","-v","-z").split("\0").every(v=>!v||v.startsWith("H "));
+  const remote=b=>local(root,"rev-parse","--verify","refs/remotes/origin/"+b+"^{commit}");
+  ensure(sha.test(commit)&&branch&&remote(branch)===head&&clean(root),"Проверь чистую принимающую ветку и базу origin");
+  local(root,"merge-base","--is-ancestor",head,commit);
+  const selected=[];
+  for(const entry of local(root,"worktree","list","--porcelain","-z").split("\0\0")){
+    const [where,ref,...fields]=entry.split("\0");
+    if(ref!=="HEAD "+commit||!where.startsWith("worktree ")||fields.some(x=>x.startsWith("prunable")))continue;
+    const label=fields.find(x=>x.startsWith("branch refs/heads/"))?.slice("branch refs/heads/".length);
+    if(!label)continue;
+    const p=real(where.slice(9));
+    if(p===root||common(p)!==common(root))continue;
+    if(local(p,"branch","--show-current")!==label||local(p,"rev-parse","HEAD")!==commit)continue;
+    if(remote(label)!==commit||!clean(p))continue;
+    // Keep project-bound attestations scoped to their own checkout.
+    if(найтиНастройки(root).есть||найтиНастройки(p).есть)continue;
+    selected.push(p);
+  }
+  ensure(selected.length===1,"Нужна одна чистая проверенная рабочая копия точной версии origin");
+  return selected[0];
+}
+
 export function release(input,verify=reports){
  const t=input.tool_input||{},command=String(t.command??t.cmd??''),tool=input.tool_name||'';
  if(!/(?:push|merge)/i.test(command+' '+tool))return;
@@ -304,7 +336,9 @@ export function release(input,verify=reports){
    commit=a[2];
   }else throw Error('Не определена версия для выпуска');
   let checkedSource;
-  verify(commit,String(input.session_id||'').toLowerCase(),undefined,root,projectKey(root),undefined,
+  const incoming=bin==='git' && a[0]==='merge' && a[1]==='--ff-only' &&
+    existsSync(join(home,'.config/protokol-smeny/reviews',commit+'.corrects')) ? reviewedCheckout(root,commit) : root;
+  verify(commit,String(input.session_id||'').toLowerCase(),undefined,incoming,projectKey(root),undefined,
     source=>{if(verify===reports)checkedSource=source});
   ensure(typeof checkDebtRelease==='function','Не загружена сверка долгов');
   checkDebtRelease(root,commit);
