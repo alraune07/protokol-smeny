@@ -440,3 +440,13 @@ test('a prior session raw digest cannot veto every new question after a fresh ex
  admit(run('Потеря черновика'));held(run('Потеря черновика!!!'));held(run(title));
  assert.equal(reviewStatus(line).reviews.length,2);
 });
+
+test('negation is retained before protecting dotted and underscored identifiers',()=>{
+ const root=setup('compound-negation');
+ const ask=text=>budgetHook(call(root,'blind','Check accepting requests when '+text),'codex');
+ for(const pair of [['!user.isAdmin','user.isAdmin'],['is_admin','!is_admin'],['!auth.can.access','auth.can.access'],['!isAdmin','isAdmin']]){
+  for(const name of pair)admit(ask(name));
+  for(const name of pair)held(ask(name+'!!!'));
+ }
+ assert.equal(reviewStatus(lineId(root)).reviews.length,8);
+});

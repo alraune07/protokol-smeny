@@ -301,6 +301,7 @@ function reviewIdentity(text){
   // Protect path and identifier structure before normalising surrounding prose.
   // Keep the relative order and case of targets. Equivalent slash styles use one key.
   const textWithTargets=text.normalize("NFKC").replace(/\p{Cf}/gu,"").replace(/\\/g,"/")
+    .replace(/!+(?=[\p{L}\p{N}_$(])|¬/gu,m=>" logicalnot ".repeat(m.length))
     .replace(/(?:[A-Za-z]:\/|(?:\.\.?\/)+|\/+)?[\p{L}\p{N}]+(?:[./_:@-]+[\p{L}\p{N}]+)+|(?:[A-Za-z]:\/|(?:\.\.?\/)+|\/+)[\p{L}\p{N}]+/gu,
       token=>/^[0-9]+(?:\.[0-9]+)+$/.test(token)||/^sha-(?:1|256)$/i.test(token)?token:" target"+hashEvent(token)+" ");
   const words=textWithTargets.toLowerCase().replace(/ё/gu,"е")
@@ -318,7 +319,6 @@ function reviewIdentity(text){
     .replace(/<=|≤/gu," lte ").replace(/>=|≥/gu," gte ")
     .replace(/!=|≠/gu," neq ").replace(/</gu," lt ").replace(/>/gu," gt ")
     .replace(/&&|∧/gu," logicaland ").replace(/\|\||∨/gu," logicalor ")
-    .replace(/!+(?=[\p{L}\p{N}_$(])|¬/gu,m=>" logicalnot ".repeat(m.length))
     .match(/[\p{L}\p{N}]+/gu)??[];
   const noise=/^(?:the|a|an|in|of|to|on|for|and|please|review|verify|check|again|risk|risks|specific|additional|extra|new|challenge|blind|version|commit|риск(?:а|и|ов)?|дополнительн(?:ая|ый|ую|о)|повторн(?:ая|ый|ую|о)|нов(?:ая|ый|ую)|проверь(?:те)?|провер(?:ка|ку|ить)|пожалуйста|еще|раз|версия|коммит|на|при|из|и|с|по|для|в|после|обновленн(?:ый|ой)|v\d+)$/u;
   const ordered=words.filter(w=>!noise.test(w));
