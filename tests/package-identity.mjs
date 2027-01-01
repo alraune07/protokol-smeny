@@ -335,3 +335,19 @@ test('native registry can be read but only lifecycle commands change its epoch',
  assert.equal(packages.открытьПакет(root,'release','new').ок,true);
  assert.notEqual(readFileSync(path,'utf8'),previous);
 });
+
+test('signed numbers, fractions and boundary comparisons retain their meaning',()=>{
+ const root=setup('signed-timeouts');
+ const ask=text=>budgetHook(call(root,'blind',text),'codex');
+ admit(ask('Check timeout handling at -1 milliseconds'));
+ admit(ask('Check timeout handling at 1 milliseconds'));
+ held(ask('Check timeout handling at −1 milliseconds'));
+ held(ask('Check timeout handling at +1 milliseconds'));
+ admit(ask('Порог 1.5 секунды'));
+ held(ask('Порог 1,5 секунды'));
+ admit(ask('Порог -1.5 секунды'));
+ admit(ask('Размер блока < 64'));
+ admit(ask('Размер блока <= 64'));
+ held(ask('Размер блока ≤ 64'));
+ assert.equal(reviewStatus(lineId(root)).reviews.length,6);
+});

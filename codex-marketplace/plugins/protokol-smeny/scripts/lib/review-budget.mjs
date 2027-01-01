@@ -300,13 +300,18 @@ import { веткаПроекта, источникПакета } from "./paket.
 function reviewIdentity(text){
   const words=text.normalize("NFKC").toLowerCase().replace(/ё/gu,"е")
     .replace(/<[-=]+>|↔|⇔/gu," bidirectional ")
-    .replace(/[-=]+>|→|⇒/gu," rightarrow ").replace(/<[-=]+|←|⇐/gu," leftarrow ")
+    .replace(/[-=]+>|→|⇒/gu," rightarrow ").replace(/<-+|<={2,}|←|⇐/gu," leftarrow ")
     .replace(/\bafter\s+(?:the\s+)?(?:correction|fix|amendment|update)\b/gu," ")
     .replace(/после\s+(?:исправления|исправлений|правки|правок|обновления)(?!\p{L})/gu," ")
     .replace(/\p{Cf}/gu,"")
     // Keep bare numbers, including long timeouts and integer boundaries.
     .replace(/(?<![\p{L}\p{N}])(?:commit|sha(?:-?1|-?256)?|коммит)\s*[:=#]?\s*[a-f0-9]{7,64}(?![\p{L}\p{N}])/gu," ")
     .replace(/(?<![\p{L}\p{N}])(?=[a-f0-9]*[a-f])(?=[a-f0-9]*[0-9])[a-f0-9]{7,64}(?![\p{L}\p{N}])/gu," ")
+    .replace(/[−﹣－]/gu,"-")
+    .replace(/(?<![\p{L}\p{N}])-(?=[0-9])/gu," minus ")
+    .replace(/(?<=\d)[.,](?=\d)/gu," decimal ")
+    .replace(/<=|≤/gu," lte ").replace(/>=|≥/gu," gte ")
+    .replace(/!=|≠/gu," neq ").replace(/</gu," lt ").replace(/>/gu," gt ")
     .match(/[\p{L}\p{N}]+/gu)??[];
   const noise=/^(?:the|a|an|in|of|to|on|for|and|please|review|verify|check|again|risk|risks|specific|additional|extra|new|challenge|blind|version|commit|риск(?:а|и|ов)?|дополнительн(?:ая|ый|ую|о)|повторн(?:ая|ый|ую|о)|нов(?:ая|ый|ую)|проверь(?:те)?|провер(?:ка|ку|ить)|пожалуйста|еще|раз|версия|коммит|на|при|из|и|с|по|для|в|после|обновленн(?:ый|ой)|v\d+)$/u;
   const ordered=words.filter(w=>!noise.test(w));
