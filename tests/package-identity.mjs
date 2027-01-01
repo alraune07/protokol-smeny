@@ -401,3 +401,42 @@ test('a fresh examined local session can ask a distinct question without inherit
  entry.cwd=home;save();held(run('проверка чужого пути'));
  assert.equal(reviewStatus(lineId(root)).reviews.length,2);
 });
+
+test('linked checkout is charged to its verified revision while keeping one line and call',()=>{
+ const root=setup('worktrees'),line=lineId(root);
+ const child=join(root,'work','one'),other=join(root,'work','two');
+ git(root,'worktree','add','-qb','separate',child,'main');
+ const sha=git(child,'rev-parse','HEAD');
+ git(root,'worktree','add','-qb','view',other,sha);
+ const run=req=>budgetHook(req,'codex');
+ const make=(path)=>call(root,'blind','Проверить запись в '+path+' '+sha);
+ const old=call(root,'blind','Проверить запись');
+ admit(run(old));
+ const first=make(child);delete first.tool_input.fork_turns;
+ held(run({...first,tool_use_id:old.tool_use_id}));
+ held(run({...first,version:git(root,'rev-parse','HEAD')}));
+ admit(run(first));held(run(first));
+ const rows=reviewStatus(line).reviews;
+ assert.equal(rows.length,2);assert.equal(rows[1].version,sha);
+ const registry=join(home,'.config','protokol-smeny','perehod.json');
+ put(registry,{roots:[root]});
+ try{
+  held(run({...first,cwd:other,tool_use_id:randomUUID(),target_line:'other'}));
+  held(run({...first,cwd:other,tool_use_id:randomUUID()}));
+ }finally{rmSync(registry)}
+});
+test('a prior session raw digest cannot veto every new question after a fresh exam',async()=>{
+ const root=setup('old-raw'),line=lineId(root),dir=join(root,'.protokol','sostoyanie');
+ const title='Проверить уведомления',session=randomUUID();
+ admit(budgetHook(call(root,'blind',title),'codex'));
+ const {DatabaseSync}=await import('node:sqlite');
+ const db=new DatabaseSync(join(home,'.config/protokol-smeny/review-budget.sqlite'));
+ try{assert.equal(db.prepare('UPDATE review_operations SET logical=? WHERE line=?').run(hash(title),line).changes,1)}finally{db.close()}
+ const run=t=>budgetHook(call(root,'blind',t,session),'codex');
+ const epoch=randomUUID(),body='fixture '+session;
+ writeFileSync(join(dir,'vhod-'+session+'.txt'),body);
+ put(join(dir,'epoch-vhoda-'+session+'.json'),{эпоха:epoch});
+ put(join(dir,'sdano-'+session+'.json'),{вход:{id:session,cwd:root,epoch,sha256:hash(body)},эпоха:epoch,вопросов:7});
+ admit(run('Потеря черновика'));held(run('Потеря черновика!!!'));held(run(title));
+ assert.equal(reviewStatus(line).reviews.length,2);
+});

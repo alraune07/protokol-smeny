@@ -333,6 +333,40 @@ function reviewIdentity(text){
   return {logical:"v4:"+hashEvent(JSON.stringify(intent)),prior,terms:subject.length};
 }
 
+// An internal review can refer to a linked checkout. Text only selects an
+// already registered worktree, never a release right or a project identity.
+function localReviewScope(root,line,input){
+  const primary=reviewScope(root,line);
+  const a=input.tool_input??{};
+  const text=[input.cwd,a.message,a.prompt,a.description].filter(v=>typeof v==="string").join("\n").replace(/\\/g,"/");
+  if(!text.includes(root.replace(/\\/g,"/")+"/")&&!/[a-f0-9]{40}/i.test(text)&&
+     !/(?:[A-Za-z]:|^|\s)\/[^\s]+\/[^\s]+/m.test(text))return primary;
+  const list=execFileSync("git",["--no-replace-objects","-C",root,"worktree","list","--porcelain","-z"],
+    {encoding:"utf8",timeout:4000,windowsHide:true,stdio:["ignore","pipe","ignore"]});
+  const candidates=[];
+  for(const record of list.split("\0\0")){
+    const [where,head,...rest]=record.split("\0");
+    if(!where.startsWith("worktree ")||!/^HEAD [a-f0-9]{40}$/.test(head)||rest.some(v=>v.startsWith("prunable")))continue;
+    const path=where.slice(9),version=head.slice(5);
+    const pos=text.indexOf(path);
+    const named=pos>=0&&(!text[pos+path.length]||/[\s/'"\x60),.;\]}]/.test(text[pos+path.length]));
+    const pinned=text.includes(version);
+    if((named||pinned)&&existsSync(path))candidates.push({path,version,named,pinned});
+  }
+  const exact=candidates.filter(c=>c.named&&relative(root,c.path)!=="");
+  const targets=exact.length?exact:candidates.filter(c=>c.pinned);
+  if(!targets.length||new Set(targets.map(c=>c.version)).size!==1)return primary;
+  const target=targets[0];
+  if(target.version===primary.version||!relative(root,target.path))return primary;
+  const path=realpathSync.native(target.path);
+  if(relative(path,target.path)||snapshot(path)!==target.version)throw Error("worktree changed");
+  const scope=reviewScope(path,line);
+  if(scope.version!==target.version)throw Error("version changed");
+  // Two linked views of the same commit are one review, even on different branches.
+  if(scope.opened==null)scope.id=hashEvent(JSON.stringify([line,"linked",scope.version]));
+  return scope;
+}
+
 function reviewScope(root,line) {
   const branch=веткаПроекта(root);
   const {native,package:pkg}=branch?источникПакета(root,branch):{native:false,package:null};
@@ -431,7 +465,7 @@ function submitReview(db,input,line,root,client,scope,role) {
   // original text can safely supply a missing canonical identity. Do not
   // discard a historical debit just because a new spelling hashes differently.
   const legacy=hashEvent(text.normalize("NFC").trim());
-  const past=db.prepare("SELECT p.dispatch,o.logical FROM package_reviews p LEFT JOIN review_operations o "+
+  const past=db.prepare("SELECT p.owner,p.dispatch,o.logical FROM package_reviews p LEFT JOIN review_operations o "+
     "ON o.line=p.line AND o.scope=p.scope AND o.role=p.role AND o.dispatch=p.dispatch "+
     "WHERE p.line=? AND p.scope IN ("+marks+") AND p.role=?").all(line,...seen,role);
   if(past.length){
@@ -444,6 +478,10 @@ function submitReview(db,input,line,root,client,scope,role) {
       }
       const known=/^v[34]:/.test(row.logical??"") ? row.logical :
         db.prepare("SELECT logical FROM review_canonical WHERE line=? AND dispatch=?").get(line,row.dispatch)?.logical;
+      // Older raw hashes cannot describe a different session's new question.
+      // Keep the original debit. Exact digests and repeat IDs still match above.
+      if(!known && row.owner!==session && /^[a-f0-9]{64}$/.test(row.logical??"") &&
+          freshLocalReview(root,session))continue;
       if(!known)return deny("Не удалось отличить новый риск от прежнего. Сверь исходное обоснование этой роли.");
       if(known===logical || known===prior)return deny("Повтор той же ревизии удержан.");
     }
@@ -494,9 +532,9 @@ export function reviewEvent(input,line,root,adapter) {
      !idOK(input.tool_use_id)||!idOK(input.session_id)||!line||!root)return deny(failed);
   if(!role)return deny("Выбери независимую роль challenge или blind для готового пакета.");
   try {
-    const scope=reviewScope(root,line);
+    const scope=localReviewScope(root,line,input);
     if(adapter&&!["codex","opencode","claude"].includes(adapter))return deny(failed);
-    const currentScope=reviewScope(root,line);
+    const currentScope=localReviewScope(root,line,input);
     if(currentScope.id!==scope.id||currentScope.version!==scope.version||currentScope.closed||currentScope.finished!==scope.finished)return deny(failed);
     return transaction(db=>submitReview(db,input,line,root,client,currentScope,role));
   }catch{return deny(failed);}
