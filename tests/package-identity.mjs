@@ -226,3 +226,73 @@ test('a successful merge also closes pre-registry review identities',()=>{
  log.close();
  held(budgetHook(call(root,'blind','Иной вопрос после слияния'),'codex'));
 });
+
+test('explicit role, delivery key and metadata cannot be substituted',()=>{
+ const root=setup('delivery'),line=lineId(root);
+ const ev=call(root,'blind','Возврат кадра');
+ admit(budgetHook(ev,'codex'));
+ const renamed={...ev,tool_input:{...ev.tool_input,task_name:'probe'}};
+ held(budgetHook(renamed,'codex'));
+ held(budgetHook({...renamed,is_replay:true,review_role:'blind'},'codex'));
+ admit(budgetHook({...renamed,tool_use_id:randomUUID()},'codex'));
+ const other=call(root,'blind','Пропавший звук');
+ held(budgetHook({...other,tool_input:{...other.tool_input,target_generation:'other'}},'codex'));
+ const post=meta=>budgetHook({...ev,hook_event_name:'PostToolUse',tool_response:{agent_id:randomUUID(),metadata:meta}},'codex');
+ for(const meta of [{target_line:'other'},{assignment_id:'other'},{version:'other'},{target_generation:'other'}]){
+  post(meta);
+  assert.equal(reviewStatus(line).reviews[0].phase,'unknown');
+ }
+ post({});
+ assert.equal(reviewStatus(line).reviews[0].phase,'sent');
+ assert.equal(reviewStatus(line).reviews.length,1);
+});
+test('directional arrows, short assignments and retry decoration',()=>{
+ const root=setup('arrow');
+ const ask=message=>budgetHook(call(root,'blind',message),'codex');
+ admit(ask('Копирование из A в B'));
+ held(ask('Перепроверь копирование из A в B'));
+ held(ask('Копирование из A в B заново'));
+ admit(ask('Проверка A → B'));
+ admit(ask('Проверка A ← B'));
+ held(ask('Проверка A -> B'));
+ admit(ask('Граница тракта'));
+ assert.equal(reviewStatus(lineId(root)).reviews.length,4);
+});
+test('first opening retains an existing debit and reopening starts a distinct lifecycle',()=>{
+ const root=setup('first-open'),name='release';
+ const ask=()=>budgetHook(call(root,'blind','Обрыв субтитров'),'codex');
+ admit(ask());
+ assert.equal(packages.открытьПакет(root,name,'first').ок,true);
+ held(ask());
+ assert.equal(packages.закрытьПакет(root,name).ок,true);
+ assert.equal(packages.открытьПакет(root,name,'next').ок,true);
+ admit(ask());
+ assert.equal(reviewStatus(lineId(root)).reviews.length,2);
+});
+test('a later corrected merge can use a verified source, never an unrelated one',()=>{
+ const root=setup('reviewed-fix');native(root,stamp);
+ const line=lineId(root),source=git(root,'rev-parse','HEAD');
+ admit(budgetHook(call(root,'blind','Разрыв звука'),'codex'));change(root);
+ const make=()=>({cwd:root,session_id:owner,tool_use_id:randomUUID(),tool_name:'Bash',
+   tool_input:{command:'gh pr merge 1 --match-head-commit '+git(root,'rev-parse','HEAD')+' --merge'}});
+ const db=new RegistryDb(join(home,'.config/protokol-smeny/review-budget.sqlite'));
+ const rows=()=>db.prepare('SELECT count(*) AS n FROM review_merges WHERE line=? AND completed IS NOT NULL').get(line).n;
+ try{
+  for(const id of [undefined,'0'.repeat(40),source]){
+   const event=make();
+   expectMerge(event,line,id);
+   budgetHook({...event,hook_event_name:'PostToolUse',tool_response:{exit_code:0}},'codex');
+   assert.equal(rows(),id===source?1:0);
+  }
+  held(budgetHook(call(root,'challenge','Отложенная проверка'),'codex'));
+ }finally{db.close()}
+});
+test('native close records the current interval only',()=>{
+ const root=setup('native-clock'),file=join(root,'.claude/pakety.json');
+ put(file,{release:{открыт:false,открытКогда:new Date(stamp).toISOString(),закрытКогда:new Date(stamp+1).toISOString(),итоги:[]}});
+ assert.equal(packages.открытьПакет(root,'release','new').ок,true);
+ const read=()=>JSON.parse(readFileSync(file)).release;
+ assert.equal(read().закрытКогда,undefined);
+ assert.equal(packages.закрытьПакет(root,'release').ок,true);
+ assert.ok(Date.parse(read().закрытКогда)>=Date.parse(read().открытКогда));
+});

@@ -151,7 +151,7 @@ const idOK=value=>typeof value==="string" && /^[A-Za-z0-9._:-]{1,200}$/.test(val
 
 const hashEvent=s=>createHash("sha256").update(s).digest("hex");
 function matchesGeneration(input,prior,line){
-  for(const e of [input,input.metadata,input.message].filter(Boolean)){
+  for(const e of [input,input.metadata,input.message,input.tool_input,input.tool_input?.metadata].filter(Boolean)){
     for(const k of ["target_package_id","owner_generation","task_generation","package_id","target_generation"]){
       if(e[k]!=null&&e[k]!==prior)return false;
     }
@@ -299,6 +299,8 @@ import { веткаПроекта, источникПакета } from "./paket.
 // are not new risk evidence. Keep negations, targets and failure modes.
 function reviewIdentity(text){
   const words=text.normalize("NFKC").toLowerCase().replace(/ё/gu,"е")
+    .replace(/<[-=]+>|↔|⇔/gu," bidirectional ")
+    .replace(/[-=]+>|→|⇒/gu," rightarrow ").replace(/<[-=]+|←|⇐/gu," leftarrow ")
     .replace(/\bafter\s+(?:the\s+)?(?:correction|fix|amendment|update)\b/gu," ")
     .replace(/после\s+(?:исправления|исправлений|правки|правок|обновления)(?!\p{L})/gu," ")
     .replace(/\p{Cf}/gu,"").replace(/\b[a-f0-9]{7,64}\b/gu," ")
@@ -309,10 +311,11 @@ function reviewIdentity(text){
   const directional=words.some(w=>rolesInPhrase.test(w));
   const meaning=words.filter(w=>!noise.test(w)||rolesInPhrase.test(w)||(directional&&w==="a"));
   const terms=meaning.filter((word,i)=>word!==meaning[i-1]);
-  const subject=terms.filter(w=>!/^(?:whole|complete|entire|full|package|second|повторить|повторно|весь|пакет|перепроверь|заново)$/u.test(w));
+  const intent=terms.filter(w=>!/^(?:повторить|повторно|перепроверь(?:те)?|перепроверить|заново|recheck|repeat|again)$/u.test(w));
+  const subject=intent.filter(w=>!/^(?:whole|complete|entire|full|package|second|весь|пакет)$/u.test(w));
   // v3 stored an unordered set. Compare historic charges without writing them again.
   const prior="v3:"+hashEvent(JSON.stringify([...new Set(ordered)].sort()));
-  return {logical:"v4:"+hashEvent(JSON.stringify(terms)),prior,terms:subject.length};
+  return {logical:"v4:"+hashEvent(JSON.stringify(intent)),prior,terms:subject.length};
 }
 
 function reviewScope(root,line) {
@@ -321,13 +324,13 @@ function reviewScope(root,line) {
   const version=snapshot(root);
   const opened=Number.isSafeInteger(pkg?.когда) ? pkg.когда : null;
   const id=hashEvent(JSON.stringify([line,branch,opened??version]));
-  return {id,version,opened,native:!!native,branch,closed:pkg?.открыт===false,finished:Boolean(pkg?.итог||pkg?.неНужна)};
+  return {id,version,opened,native:!!native,branch,initial:pkg?.предшественник,closed:pkg?.открыт===false,finished:Boolean(pkg?.итог||pkg?.неНужна)};
 }
 
 // Link pre-upgrade HEAD-based debits without rewriting any call or result.
 function previousScopes(db,line,scope){
   if(scope.opened==null)return [scope.id];
-  const old=db.prepare("SELECT DISTINCT scope,version FROM package_reviews WHERE line=? AND created>=?").all(line,scope.opened);
+  const old=db.prepare("SELECT DISTINCT scope,version FROM package_reviews WHERE line=? AND (created>=? OR version=?)").all(line,scope.opened,scope.initial??"");
   return [scope.id,...old.filter(r=>r.scope!==scope.id&&r.scope===hashEvent(JSON.stringify([line,scope.branch,r.version]))).map(r=>r.scope)];
 }
 
@@ -340,6 +343,23 @@ function prepareAudit(db) {
     "client TEXT NOT NULL, role TEXT NOT NULL, version TEXT NOT NULL, digest TEXT NOT NULL,"+
     "created INTEGER NOT NULL, phase TEXT NOT NULL, PRIMARY KEY(line,dispatch),"+
     "UNIQUE(line,scope,role,digest))");
+}
+function declaredRole(input){
+  const found=new Set([reviewRole(input.tool_input??{}),input.review_role,input.metadata?.review_role,
+    input.tool_input?.review_role,input.tool_input?.metadata?.review_role].filter(x=>x!=null&&x!==""));
+  if(!found.size)return null;
+  const [role]=found;
+  return found.size===1&&roles.includes(role)?role:"conflict";
+}
+function replayedReview(input){
+  if(input.hook_event_name!=="PreToolUse"||!idOK(input.tool_use_id))return false;
+  try{
+    if(!existsSync(join(homedir(),".config","protokol-smeny","review-budget.sqlite")))return false;
+    return transaction(db=>{
+      prepareAudit(db);
+      return !!db.prepare("SELECT 1 FROM package_reviews WHERE dispatch=? AND owner=?").get(input.tool_use_id,input.session_id??"");
+    });
+  }catch{return !!input.is_replay;}
 }
 function reviewRole(params) {
   const label=[params.task_name,params.name,params.subagent_type,params.description].filter(Boolean).join(" ");
@@ -407,7 +427,7 @@ export function reviewEvent(input,line,root,adapter) {
   const launch=create.has(kind)||resume.has(kind)||bulk.has(kind);
   if(!launch)return null;
   const params=input.tool_input??{};
-  const role=reviewRole(params);
+  const role=declaredRole(input);
   const client=adapter??"codex";
   if(event==="PostToolUse"){
     const r=input.tool_response;
@@ -423,7 +443,8 @@ export function reviewEvent(input,line,root,adapter) {
       const row=db.prepare("SELECT * FROM package_reviews WHERE line=? AND dispatch=?").get(line,input.tool_use_id);
       if(!row||row.owner!==input.session_id||row.client!==client||row.role!==role||
          row.digest!==operationDigest(input,client,role)||!matchesGeneration(input,row.scope,line))return;
-      for(const x of [input,r]){
+      if(!matchesGeneration(r,row.scope,line))return;
+      for(const x of [input,input.metadata,params,params.metadata,r,r.metadata].filter(Boolean)){
         if(x.dispatch_id!=null&&x.dispatch_id!==row.dispatch||x.assignment_id!=null&&x.assignment_id!==row.scope||
            x.review_role!=null&&x.review_role!==role||x.target_line!=null&&x.target_line!==line||
            x.version!=null&&x.version!==row.version)return;
@@ -434,7 +455,8 @@ export function reviewEvent(input,line,root,adapter) {
     return null;
   }
   if(event!=="PreToolUse")return null;
-  if(input.cancelled||input.canceled||input.interrupted||input.is_replay||
+  const cancelled=x=>x&&(x.cancelled||x.canceled||x.interrupted||x.is_replay||x.continue===false);
+  if([input,input.metadata,params,params.metadata].some(cancelled)||
      bulk.has(kind)||nested(input)||resume.has(kind)||role==="conflict"||
      !idOK(input.tool_use_id)||!idOK(input.session_id)||!line||!root||
      kind==="spawnagent"&&params.fork_turns!=="none")return deny(failed);
@@ -451,7 +473,7 @@ export function reviewEvent(input,line,root,adapter) {
 // Mark completion only on a matching successful result of an already
 // authorised merge. A failed push, a renamed branch or package close is not
 // evidence of a finished task.
-export function expectMerge(input,line){
+export function expectMerge(input,line,checkedSource){
   if(!idOK(input.tool_use_id)||!idOK(input.session_id)||nested(input))return;
   const root=reviewRoot(input.cwd);
   if(!root||lineId(root)!==line)return;
@@ -466,8 +488,8 @@ export function expectMerge(input,line){
     const first=db.prepare("SELECT owner,created,client FROM package_reviews WHERE line=? AND scope IN ("+marks+") ORDER BY rowid LIMIT 1")
       .get(line,...aliases);
     if(!first||recipient(root,first,first.client,first.created)?.session!==input.session_id)return;
-    if(!db.prepare("SELECT 1 FROM package_reviews WHERE line=? AND scope IN ("+marks+") AND version=?")
-        .get(line,...aliases,scope.version))return;
+    if(!db.prepare("SELECT 1 FROM package_reviews WHERE line=? AND scope IN ("+marks+") AND version IN (?,?)")
+        .get(line,...aliases,scope.version,checkedSource??scope.version))return;
     if(input.cancelled||input.canceled||input.interrupted||!matchesGeneration(input,scope.id,line))return;
     const added=db.prepare("INSERT OR IGNORE INTO review_merges VALUES(?,?,?,?,NULL)")
       .run(line,input.tool_use_id,input.session_id,scope.id);
@@ -526,7 +548,7 @@ export function reviewStatus(line){
 export function budgetHook(input,adapter,notice) {
   const kind=actionName(input);
   const event=input.hook_event_name;
-  if(create.has(kind)&&!reviewRole(input.tool_input??{}))return null;
+  if(create.has(kind)&&!declaredRole(input))return replayedReview(input)?deny(failed):null;
   const launch=event==="PreToolUse" && (create.has(kind)||resume.has(kind)||bulk.has(kind));
   const completed=event==="PostToolUse" && (create.has(kind)||resume.has(kind));
   const merge=event==="PostToolUse" && /\bmerge\b/.test(input.tool_input?.command??input.tool_input?.cmd??"");

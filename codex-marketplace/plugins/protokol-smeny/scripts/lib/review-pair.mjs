@@ -196,7 +196,7 @@ export function checkCorrections(root,source,target,allowed,risk,dir,checks) {
   return true;
 }
 
-export function reports(commit,author,dir=join(home,'.config/protokol-smeny/reviews'),root,project,candidate){
+export function reports(commit,author,dir=join(home,'.config/protokol-smeny/reviews'),root,project,candidate,onVerified){
   ensure(typeof commit==="string" && (sha.test(commit)||/^[a-f0-9]{64}$/.test(commit)),"Не определена версия");
   ensure(typeof author==="string" && /^[a-z0-9_-]{8,100}$/i.test(author),"Не определён ID отправителя");
   if(!project && root)project=projectKey(root);
@@ -249,6 +249,7 @@ export function reports(commit,author,dir=join(home,'.config/protokol-smeny/revi
     if(local)checkInventoryCorrection(dir,original,commit,allowed,candidate,checks);
     else checkCorrections(root,original,commit,allowed,risk,dir,checks);
   }
+  if(corrected && typeof onVerified==="function")onVerified(original);
   return true;
 }
 
@@ -302,12 +303,14 @@ export function release(input,verify=reports){
    ensure(a.length===3&&a[1]==='--ff-only'&&sha.test(a[2]),'Для слияния нужны --ff-only и проверенный SHA');
    commit=a[2];
   }else throw Error('Не определена версия для выпуска');
-  verify(commit,String(input.session_id||'').toLowerCase(),undefined,root,projectKey(root));
+  let checkedSource;
+  verify(commit,String(input.session_id||'').toLowerCase(),undefined,root,projectKey(root),undefined,
+    source=>{if(verify===reports)checkedSource=source});
   ensure(typeof checkDebtRelease==='function','Не загружена сверка долгов');
   checkDebtRelease(root,commit);
   if((bin==="gh" && a[0]==="pr" && a[1]==="merge") || (bin==="git" && a[0]==="merge" && a[1]==="--ff-only")){
     const origin=reviewRoot(from) || reviewRoot(root);
-    if(origin)expectMerge(input,lineId(origin));
+    if(origin)expectMerge(input,lineId(origin),checkedSource);
   }
  }catch(e){return deny(e.message)}
 }

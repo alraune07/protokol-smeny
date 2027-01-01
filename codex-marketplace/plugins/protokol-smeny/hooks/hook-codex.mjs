@@ -409,7 +409,7 @@ try {
 // Manual shifts: a stalled transfer may prevent a duplicate window, never editing.
 function manualWindowGuard(input) {
   if(input?.hook_event_name!=="PreToolUse" ||
-     !/^(?:mcp__codex_app(?:__|\.)|codex_app\.)?(?:create_thread|handoff_thread)$/.test(input.tool_name??""))return null;
+     !/^(?:mcp__codex_app(?:__|\.)|codex_app\.)?(?:create_thread|handoff_thread|fork_thread|set_thread_archived)$/.test(input.tool_name??""))return null;
   const cwd=realpathSync.native(input.cwd);
   const cfg=найтиНастройки(cwd);
   const folder=join(cfg?.корень||cwd,".protokol","sostoyanie");

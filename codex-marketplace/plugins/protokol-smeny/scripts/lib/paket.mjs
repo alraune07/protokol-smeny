@@ -104,7 +104,7 @@ function projectRecord({row,native}) {
       (x.неНужна===true||count(x.находок)&&count(x.ревизоров));
   }).at(-1);
   const result=last?{когда:Date.parse(last.когда),отпечаток:last.отпечаток??null}:null;
-  return {открыт:row.открыт,что:row.что,когда,
+  return {открыт:row.открыт,что:row.что,когда,предшественник:row.предшественник,
     итог:last&&!last.неНужна?{...result,число:last.находок,ревизоров:last.ревизоров}:null,
     неНужна:last?.неНужна?result:null};
 }
@@ -123,11 +123,20 @@ function change(root,branch,op,patch,now=Date.now()){
   if(op==="open" && old && now<=old.когда)return {ошибка:"Новое открытие должно быть позже предыдущего."};
   if(op!=="close" && (!Number.isSafeInteger(now)||now<1||now>Date.now()+300000||
       (old && now<old.когда)))return {ошибка:"Неверное время записи пакета."};
-  if(op==="close")r.row.открыт=false;
+  if(op==="close"){
+    r.row.открыт=false;
+    if(r.native)r.row.закрытКогда=new Date(Math.max(now,old.когда)).toISOString();
+  }
   else if(op==="open"){
     r.all[branch]=r.native?
       {...r.row,открыт:true,что:patch.что,открытКогда:new Date(now).toISOString(),итоги:[]}:
       {открыт:true,что:patch.что,когда:now,итог:null,неНужна:null};
+    delete r.all[branch].закрытКогда;
+    delete r.all[branch].предшественник;
+    if(!old){
+      const initial=гит(root,"--no-replace-objects","rev-parse","HEAD");
+      if(/^[a-f0-9]{40}$/.test(initial))r.all[branch].предшественник=initial;
+    }
   }else if(r.native){
     const value=patch.итог??patch.неНужна;
     const item={когда:new Date(now).toISOString(),отпечаток:value.отпечаток};
