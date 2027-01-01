@@ -549,6 +549,7 @@ export function reviewStatus(line){
 
 // Keep the hook synchronous. Unrelated tools perform no Git or SQLite I/O.
 export function budgetHook(input,adapter,notice) {
+  if(protectsRegistry(input))return deny("Реестр пакетов изменяют только штатные команды открытия, итога и закрытия.");
   const kind=actionName(input);
   const event=input.hook_event_name;
   if(create.has(kind)&&!declaredRole(input))return replayedReview(input)?deny(failed):null;
@@ -573,4 +574,41 @@ export function dispatchReview(input,dispatch){
   const blocked=budgetHook(input);
   if(blocked)return blocked;
   return dispatch();
+}
+
+// The native registry is lifecycle state, not an ordinary project document.
+// This hook is shared by Codex, Claude and OpenCode, including project adapters.
+import {путиИнструмента as registryPaths,судить as classifyWrite} from "./zamok.mjs";
+import {resolve as registryPath} from "node:path";
+function protectsRegistry(input){
+  if(input?.hook_event_name!=="PreToolUse"||!input.cwd)return false;
+  const args=input.tool_input??{};
+  const tool=String(input.tool_name??"").toLowerCase();
+  const nativePath=value=>{
+    const clean=String(value).replace(/\\/g,"/").replace(/::\$[a-z_]+/ig,"");
+    return /(?:^|\/)\.claude\/pakety\.json(?:$|[:/])/i.test(clean);
+  };
+  const working=registryPath(input.cwd,args.workdir??args.cwd??".");
+  const matches=file=>{
+    const full=registryPath(working,file);
+    if(nativePath(full))return true;
+    try{return nativePath(realpathSync.native(full))}catch{return false}
+  };
+  if(/^apply_patch$/.test(tool)){
+    const patch=typeof args==="string"?args:String(args.input??args.patch??"");
+    for(const row of patch.split(/\r?\n/)){
+      const target=/^\*\*\* (?:Update File|Delete File|Add File|Move to): (.+)$/.exec(row);
+      if(target&&matches(target[1].trim()))return true;
+    }
+  }
+  const command=args.command??args.cmd;
+  if(typeof command==="string"&&/^(?:powershell|bash|exec_command|shell_command|shell)$/.test(tool)){
+    if(!/pakety\.json/i.test(command))return false;
+    const text=command.replace(/\\/g,"/").replace(/\/\.\//g,"/");
+    if(!/\.claude\/+pakety\.json/i.test(text) &&
+       !(/(?:^|[/'"\s])\.claude(?:[/'"\s;]|$)/i.test(text)||/[/\\]\.claude$/i.test(working)))return false;
+    return Boolean(classifyWrite({...input,tool_name:tool==="powershell"?"PowerShell":"Bash",tool_input:{command}},working,{код:["."]}));
+  }
+  if(!/^(?:write|edit|multiedit|notebookedit|update|apply_patch)$|(?:write|edit|move|rename|delete|patch|replace|create|append|remove|update).*file|file.*(?:write|edit|patch|move|delete)/i.test(tool))return false;
+  return registryPaths(args).some(matches);
 }

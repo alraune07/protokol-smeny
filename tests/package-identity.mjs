@@ -311,3 +311,27 @@ test('long numbers are not revisions, labelled commit references still collapse'
  held(ask('Перенос файла из A в B после исправления 1cc8aa86'));
  assert.equal(reviewStatus(lineId(root)).reviews.length,5);
 });
+
+test('native registry can be read but only lifecycle commands change its epoch',()=>{
+ const root=setup('protect-registry');
+ native(root,stamp);
+ const path=join(root,'.claude/pakety.json');
+ const previous=readFileSync(path,'utf8');
+ for(const client of ['codex','opencode','claude']){
+  const ask=(tool_name,tool_input)=>budgetHook({cwd:root,session_id:owner,hook_event_name:'PreToolUse',tool_name,tool_input},client);
+  held(ask('Write',{file_path:path}));
+  held(ask('Edit',{file_path:'.claude/pakety.json'}));
+  held(ask('apply_patch',{input:'*** Begin Patch\n*** Update File: .claude/pakety.json\n*** End Patch'}));
+  held(ask('Bash',{command:'echo edited > .claude/pakety.json'}));
+  held(ask('exec_command',{cmd:'Set-Content -LiteralPath .claude/pakety.json edited'}));
+  admit(ask('Read',{file_path:path}));
+  admit(ask('Bash',{command:'cat .claude/pakety.json'}));
+  admit(ask('PowerShell',{command:'Get-Content .claude/pakety.json'}));
+  admit(ask('Write',{file_path:'docs/pakety.json'}));
+  admit(ask('Bash',{command:'node scripts/paket.mjs --показать'}));
+ }
+ assert.equal(readFileSync(path,'utf8'),previous);
+ assert.equal(packages.закрытьПакет(root,'release').ок,true);
+ assert.equal(packages.открытьПакет(root,'release','new').ок,true);
+ assert.notEqual(readFileSync(path,'utf8'),previous);
+});
