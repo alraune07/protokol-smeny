@@ -351,3 +351,21 @@ test('signed numbers, fractions and boundary comparisons retain their meaning',(
  held(ask('Размер блока ≤ 64'));
  assert.equal(reviewStatus(lineId(root)).reviews.length,6);
 });
+
+test('paths and compound identifiers retain separators and order',()=>{
+ const root=setup('paths');
+ const ask=text=>budgetHook(call(root,'blind',text),'codex');
+ admit(ask('Risk of deleting src/cache.json'));
+ admit(ask('Risk of deleting src/cache/json'));
+ held(ask('Please check: risk of deleting "src/cache.json"!!!'));
+ held(ask('Risk of deleting src\\cache.json'));
+ admit(ask('Risk of deleting src/Cache.json'));
+ admit(ask('Risk of deleting /src/cache.json'));
+ admit(ask('Подмена user_name'));
+ admit(ask('Подмена user-name'));
+ admit(ask('Подмена user.name'));
+ admit(ask('Подмена user/name'));
+ admit(ask('Смена мест src/first.ts и src/last.ts'));
+ admit(ask('Смена мест src/last.ts и src/first.ts'));
+ assert.equal(reviewStatus(lineId(root)).reviews.length,10);
+});

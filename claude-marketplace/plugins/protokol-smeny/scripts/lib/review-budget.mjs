@@ -298,7 +298,12 @@ import { веткаПроекта, источникПакета } from "./paket.
 // Store only a digest. Presentation, transport labels and a new commit
 // are not new risk evidence. Keep negations, targets and failure modes.
 function reviewIdentity(text){
-  const words=text.normalize("NFKC").toLowerCase().replace(/ё/gu,"е")
+  // Protect path and identifier structure before normalising surrounding prose.
+  // Keep the relative order and case of targets. Equivalent slash styles use one key.
+  const textWithTargets=text.normalize("NFKC").replace(/\p{Cf}/gu,"").replace(/\\/g,"/")
+    .replace(/(?:[A-Za-z]:\/|(?:\.\.?\/)+|\/+)?[\p{L}\p{N}]+(?:[./_:@-]+[\p{L}\p{N}]+)+|(?:[A-Za-z]:\/|(?:\.\.?\/)+|\/+)[\p{L}\p{N}]+/gu,
+      token=>/^[0-9]+(?:\.[0-9]+)+$/.test(token)||/^sha-(?:1|256)$/i.test(token)?token:" target"+hashEvent(token)+" ");
+  const words=textWithTargets.toLowerCase().replace(/ё/gu,"е")
     .replace(/<[-=]+>|↔|⇔/gu," bidirectional ")
     .replace(/[-=]+>|→|⇒/gu," rightarrow ").replace(/<-+|<={2,}|←|⇐/gu," leftarrow ")
     .replace(/\bafter\s+(?:the\s+)?(?:correction|fix|amendment|update)\b/gu," ")
