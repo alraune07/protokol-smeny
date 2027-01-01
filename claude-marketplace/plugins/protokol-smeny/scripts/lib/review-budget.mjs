@@ -324,11 +324,13 @@ function nativePackage(root,branch){
 // are not new risk evidence. Keep negations, targets and failure modes.
 function reviewIdentity(text){
   const words=text.normalize("NFKC").toLowerCase().replace(/ё/gu,"е")
+    .replace(/\bafter\s+(?:the\s+)?(?:correction|fix|amendment|update)\b/gu," ")
+    .replace(/после\s+(?:исправления|исправлений|правки|правок|обновления)(?!\p{L})/gu," ")
     .replace(/\p{Cf}/gu,"").replace(/\b[a-f0-9]{7,64}\b/gu," ")
     .match(/[\p{L}\p{N}]+/gu)??[];
-  const noise=/^(?:the|a|an|in|of|to|on|for|and|please|review|verify|check|again|risk|risks|specific|additional|extra|new|challenge|blind|version|commit|риск(?:а|и|ов)?|дополнительн(?:ая|ый|ую|о)|повторн(?:ая|ый|ую|о)|нов(?:ая|ый|ую)|проверь(?:те)?|провер(?:ка|ку|ить)|пожалуйста|еще|раз|версия|коммит|на|при|из|и|с|по|для|в|после|обновленн(?:ый|ой)|v?\d+)$/u;
+  const noise=/^(?:the|a|an|in|of|to|on|for|and|please|review|verify|check|again|risk|risks|specific|additional|extra|new|challenge|blind|version|commit|риск(?:а|и|ов)?|дополнительн(?:ая|ый|ую|о)|повторн(?:ая|ый|ую|о)|нов(?:ая|ый|ую)|проверь(?:те)?|провер(?:ка|ку|ить)|пожалуйста|еще|раз|версия|коммит|на|при|из|и|с|по|для|в|после|обновленн(?:ый|ой)|v\d+)$/u;
   const terms=[...new Set(words.filter(w=>!noise.test(w)))].sort();
-  return {logical:hashEvent(JSON.stringify(["review-v2",terms])),terms:terms.length};
+  return {logical:"v3:"+hashEvent(JSON.stringify(terms)),terms:terms.length};
 }
 
 function reviewScope(root,line) {
@@ -390,9 +392,26 @@ function submitReview(db,input,line,root,client,scope,role,risk) {
   // A cosmetic role name or a fresh transport ID cannot create a new operation.
   // The full digest, including all arguments, still binds the delivery result.
   const {logical}=reviewIdentity(text);
+  // Earlier versions stored a digest alone. Only an exact match to the
+  // original text can safely supply a missing canonical identity. Do not
+  // discard a historical debit just because a new spelling hashes differently.
   const legacy=hashEvent(text.normalize("NFC").trim());
-  if(db.prepare("SELECT 1 FROM review_operations WHERE line=? AND scope IN ("+marks+") AND role=? AND logical IN (?,?)")
-      .get(line,...seen,role,logical,legacy))return deny("Повтор той же ревизии удержан.");
+  const past=db.prepare("SELECT p.dispatch,o.logical FROM package_reviews p LEFT JOIN review_operations o "+
+    "ON o.line=p.line AND o.scope=p.scope AND o.role=p.role AND o.dispatch=p.dispatch "+
+    "WHERE p.line=? AND p.scope IN ("+marks+") AND p.role=?").all(line,...seen,role);
+  if(past.length){
+    db.exec("CREATE TABLE IF NOT EXISTS review_canonical(line TEXT,dispatch TEXT,logical TEXT,PRIMARY KEY(line,dispatch))");
+    for(const row of past){
+      if(row.logical===legacy){
+        db.prepare("INSERT OR IGNORE INTO review_canonical VALUES(?,?,?)").run(line,row.dispatch,logical);
+        return deny("Повтор той же ревизии удержан.");
+      }
+      const known=row.logical?.startsWith("v3:") ? row.logical :
+        db.prepare("SELECT logical FROM review_canonical WHERE line=? AND dispatch=?").get(line,row.dispatch)?.logical;
+      if(!known)return deny("Не удалось отличить новый риск от прежнего. Сверь исходное обоснование этой роли.");
+      if(known===logical)return deny("Повтор той же ревизии удержан.");
+    }
+  }
   const count=db.prepare("INSERT OR IGNORE INTO package_reviews VALUES(?,?,?,?,?,?,?,?,?,?)")
     .run(line,scope.id,call,session,client,role,scope.version,digest,Date.now(),"unknown").changes;
   if(count!==1)return deny("Повтор той же ревизии удержан. Сверь исход первого вызова.");

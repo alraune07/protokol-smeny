@@ -108,3 +108,34 @@ test('retired ordinary ticket, unknown creation, reservations and returned recei
   assert.equal(reviewStatus(line).reviews.length,1);
   admit(second());held(second());assert.equal(reviewStatus(line).reviews.length,2);
 });
+
+test('legacy raw identity survives a correction and cosmetic resubmission',async()=>{
+  const {DatabaseSync}=await import('node:sqlite');
+  const root=setup('legacy-digest'),line=lineId(root);
+  native(root,stamp);
+  const title='Риск удаления файла при отмене';
+  admit(budgetHook(call(root,'challenge',title),'codex'));
+  const db=new DatabaseSync(join(home,'.config/protokol-smeny/review-budget.sqlite'));
+  try{
+    assert.equal(db.prepare("UPDATE review_operations SET logical=? WHERE line=? AND role='challenge'").run(hash(title),line).changes,1);
+  }finally{db.close()}
+  change(root);
+  const count=()=>reviewStatus(line).reviews.length;
+  held(budgetHook(call(root,'challenge','РИСК: удаления  файла при отмене!!!'),'codex'));
+  held(budgetHook(call(root,'challenge',title),'codex'));
+  held(budgetHook(call(root,'challenge','Проверь риск удаления файла при отмене после исправления'),'codex'));
+  assert.equal(count(),1);
+  admit(budgetHook(call(root,'challenge','Риск потери звука при экспорте'),'codex'));
+  assert.equal(count(),2);
+});
+test('HTTP outcomes differ, version padding and correction suffixes do not',()=>{
+  const root=setup('status-codes');
+  native(root,stamp);
+  const check=text=>budgetHook(call(root,'challenge',text),'codex');
+  admit(check('Риск повтора заявки при HTTP 401'));
+  admit(check('Риск повтора заявки при HTTP 503'));
+  held(check('РИСК повтора заявки при HTTP 503, after correction'));
+  held(check('Риск повтора заявки при HTTP 401 1cc8aa86'));
+  held(check('Риск повтора заявки при HTTP 401 v2'));
+  assert.equal(reviewStatus(lineId(root)).reviews.length,2);
+});
