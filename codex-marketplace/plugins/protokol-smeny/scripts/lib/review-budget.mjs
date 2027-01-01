@@ -199,7 +199,8 @@ function retiredBeforePackage(t,tickets,created,client) {
   if("rearmed" in t && t.rearmed!==true)return false;
   if(Object.keys(t).some(k=>!fields.has(k)) || t.fresh!==true || t.archive!==false ||
      t.agent!=="codex" || t.prompt!=="Войди в смену." || !idOK(t.sourceID) ||
-     !handoffHash(t.permissionsFingerprint) || !handoffHash(t.knowledgeTransfer) ||
+     !handoffHash(t.permissionsFingerprint) ||
+     ("knowledgeTransfer" in t ? !handoffHash(t.knowledgeTransfer) : t.ordinaryExit!==true) ||
      !idOK(t.model?.id) || !idOK(t.model?.providerID) || !idOK(t.effort) ||
      typeof t.epoch!=="string" || !/^\d+$/.test(t.epoch) || !validMillis(Number(t.epoch)) || Number(t.epoch)>t.exitAt ||
      typeof t.sourceTranscript!=="string" || !t.sourceTranscript.endsWith("-"+t.sourceID+".jsonl") ||
@@ -247,7 +248,10 @@ function recipient(root,pkg,client,created){
       !retiredBeforePackage(r,tickets,created,client));
     if(!candidates.length)return endpoint(source);
     const sent=candidates.filter(r=>r.phase!=="not-created"||r.action!=="cancelled"||
-      r.reason!=="owner-withdrawn-undispatched-after-compact"||"successorID" in r||"callID" in r||
+      r.reason!=="owner-withdrawn-undispatched-after-compact"||r.client!=="codex"||client!=="codex"||
+      ["successorID","callID","createdAtVerified","enteredAt"].some(k=>k in r)||
+      tickets.some(x=>x.r!==r&&(x.r.key===r.key||x.name==="perehod-"+hashEvent("codex-desktop-create:"+r.key)+".json"||
+        x.r.sourceID===r.sourceID&&!x.r.action&&["creating","unknown","failed","created","prompted"].includes(x.r.phase)))||
       !Number.isSafeInteger(r.cancelledAt)||r.cancelledAt<=r.exitAt||!/^[a-f0-9]{64}$/.test(r.ownerRequestDigest??""));
     if(!sent.length)return endpoint(source);
     if(sent.length!==1)return null;
@@ -290,13 +294,58 @@ function operationDigest(input,client,role){
 // R-218: the line's branch package is the review unit. The release gate
 // verifies actual reports, tests and the reviewed revision separately.
 import { веткаПроекта, прочестьПакет } from "./paket.mjs";
+// The native branch registry is authoritative when it has a record.
+// Read data only, never import project code into a trusted hook.
+function nativePackage(root,branch){
+  if(!branch||branch==="HEAD"||Object.hasOwn(Object.prototype,branch))return null;
+  const path=join(root,".claude","pakety.json");
+  const st=lstatSync(path,{throwIfNoEntry:false});
+  if(!st)return null;
+  if(!st.isFile()||st.nlink!==1||st.size>16777216||relative(realpathSync.native(path),path))
+    throw Error("unsafe package registry");
+  const all=JSON.parse(readFileSync(path,"utf8").replace(/^\uFEFF/u,""));
+  const record=x=>x!==null&&typeof x==="object"&&!Array.isArray(x);
+  if(!record(all))throw Error("invalid package registry");
+  if(!Object.hasOwn(all,branch))return null;
+  const row=all[branch];
+  const opened=typeof row?.открытКогда==="string"?Date.parse(row.открытКогда):NaN;
+  if(!record(row)||typeof row.открыт!=="boolean"||!validMillis(opened)||
+     (row.итоги!==undefined&&!Array.isArray(row.итоги)))throw Error("invalid native package");
+  const count=x=>Number.isSafeInteger(x)&&x>=0;
+  const done=(row.итоги??[]).some(x=>{
+    const time=typeof x?.когда==="string"?Date.parse(x.когда):NaN;
+    return time>=opened&&time<=Date.now()+300000&&
+      (x.неНужна===true||count(x.находок)&&count(x.ревизоров));
+  });
+  return {открыт:row.открыт,когда:opened,итог:done};
+}
+
+// Store only a digest. Presentation, transport labels and a new commit
+// are not new risk evidence. Keep negations, targets and failure modes.
+function reviewIdentity(text){
+  const words=text.normalize("NFKC").toLowerCase().replace(/ё/gu,"е")
+    .replace(/\p{Cf}/gu,"").replace(/\b[a-f0-9]{7,64}\b/gu," ")
+    .match(/[\p{L}\p{N}]+/gu)??[];
+  const noise=/^(?:the|a|an|in|of|to|on|for|and|please|review|verify|check|again|risk|risks|specific|additional|extra|new|challenge|blind|version|commit|риск(?:а|и|ов)?|дополнительн(?:ая|ый|ую|о)|повторн(?:ая|ый|ую|о)|нов(?:ая|ый|ую)|проверь(?:те)?|провер(?:ка|ку|ить)|пожалуйста|еще|раз|версия|коммит|на|при|из|и|с|по|для|в|после|обновленн(?:ый|ой)|v?\d+)$/u;
+  const terms=[...new Set(words.filter(w=>!noise.test(w)))].sort();
+  return {logical:hashEvent(JSON.stringify(["review-v2",terms])),terms:terms.length};
+}
+
 function reviewScope(root,line) {
   const branch=веткаПроекта(root);
-  const pkg=branch && прочестьПакет(root,branch);
+  const native=nativePackage(root,branch);
+  const pkg=native??(branch && прочестьПакет(root,branch));
   const version=snapshot(root);
   const opened=Number.isSafeInteger(pkg?.когда) ? pkg.когда : null;
   const id=hashEvent(JSON.stringify([line,branch,opened??version]));
-  return {id,version,opened,closed:pkg?.открыт===false,finished:Boolean(pkg?.итог||pkg?.неНужна)};
+  return {id,version,opened,native:!!native,branch,closed:pkg?.открыт===false,finished:Boolean(pkg?.итог||pkg?.неНужна)};
+}
+
+// Link pre-upgrade HEAD-based debits without rewriting any call or result.
+function previousScopes(db,line,scope){
+  if(!scope.native)return [scope.id];
+  const old=db.prepare("SELECT DISTINCT scope,version FROM package_reviews WHERE line=? AND created>=?").all(line,scope.opened);
+  return [scope.id,...old.filter(r=>r.scope!==scope.id&&r.scope===hashEvent(JSON.stringify([line,scope.branch,r.version]))).map(r=>r.scope)];
 }
 
 function prepareAudit(db) {
@@ -317,7 +366,9 @@ function submitReview(db,input,line,root,client,scope,role,risk) {
   prepareAudit(db);
   const {tool_use_id:call,session_id:session}=input;
   if(!matchesGeneration(input,scope.id,line)||input.assignment_id!=null&&input.assignment_id!==scope.id)return deny(failed);
-  if(db.prepare("SELECT 1 FROM review_merges WHERE line=? AND scope=? AND completed IS NOT NULL").get(line,scope.id))
+  const seen=previousScopes(db,line,scope);
+  const marks=seen.map(()=>"?").join(",");
+  if(db.prepare("SELECT 1 FROM review_merges WHERE line=? AND scope IN ("+marks+") AND completed IS NOT NULL").get(line,...seen))
     return deny("Пакет уже влит. Сверь новую работу линии.");
   if(scope.closed)return deny("Пакет закрыт.");
   const params=input.tool_input;
@@ -327,20 +378,21 @@ function submitReview(db,input,line,root,client,scope,role,risk) {
   if(!roles.slice(0,risk).includes(role))return deny("Для этой роли нет основания по риску пакета.");
   if(db.prepare("SELECT 1 FROM calls WHERE line=? AND id=?").get(line,call))
     return deny("Ранее учтённый вызов.");
-  const first=db.prepare("SELECT owner,created,client FROM package_reviews WHERE line=? AND scope=? ORDER BY rowid LIMIT 1").get(line,scope.id);
+  const first=db.prepare("SELECT owner,created,client FROM package_reviews WHERE line=? AND scope IN ("+marks+") ORDER BY rowid LIMIT 1").get(line,...seen);
   if(first){
     // A follow-up must identify a distinct risk, not merely change the call ID.
-    const previous=db.prepare("SELECT 1 FROM package_reviews WHERE line=? AND scope=? AND role=?").get(line,scope.id,role);
-    if(previous&&!specific)return deny("Опиши отдельный существенный риск для дополнительной проверки.");
+    const previous=db.prepare("SELECT 1 FROM package_reviews WHERE line=? AND scope IN ("+marks+") AND role=?").get(line,...seen,role);
+    if(previous&&(!specific||reviewIdentity(text).terms===0))return deny("Опиши отдельный существенный риск для дополнительной проверки.");
     const target=recipient(root,first,first.client,first.created);
     if(!target||target.session!==session||first.client!==client)return deny("Сверь получателя пакета и принятую передачу.");
   }
   const digest=operationDigest(input,client,role);
   // A cosmetic role name or a fresh transport ID cannot create a new operation.
   // The full digest, including all arguments, still binds the delivery result.
-  const logical=hashEvent(text.normalize("NFC").trim());
-  if(db.prepare("SELECT 1 FROM review_operations WHERE line=? AND scope=? AND role=? AND logical=?")
-      .get(line,scope.id,role,logical))return deny("Повтор той же ревизии удержан.");
+  const {logical}=reviewIdentity(text);
+  const legacy=hashEvent(text.normalize("NFC").trim());
+  if(db.prepare("SELECT 1 FROM review_operations WHERE line=? AND scope IN ("+marks+") AND role=? AND logical IN (?,?)")
+      .get(line,...seen,role,logical,legacy))return deny("Повтор той же ревизии удержан.");
   const count=db.prepare("INSERT OR IGNORE INTO package_reviews VALUES(?,?,?,?,?,?,?,?,?,?)")
     .run(line,scope.id,call,session,client,role,scope.version,digest,Date.now(),"unknown").changes;
   if(count!==1)return deny("Повтор той же ревизии удержан. Сверь исход первого вызова.");
@@ -390,7 +442,7 @@ export function reviewEvent(input,line,root,adapter) {
     if(adapter&&!["codex","opencode","claude"].includes(adapter))return deny(failed);
     const risk=packageRisk(root);
     const currentScope=reviewScope(root,line);
-    if(currentScope.id!==scope.id||currentScope.version!==scope.version||currentScope.closed)return deny(failed);
+    if(currentScope.id!==scope.id||currentScope.version!==scope.version||currentScope.closed||currentScope.finished!==scope.finished)return deny(failed);
     return transaction(db=>submitReview(db,input,line,root,client,currentScope,role,risk));
   }catch{return deny(failed);}
 }
