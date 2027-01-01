@@ -369,3 +369,35 @@ test('paths and compound identifiers retain separators and order',()=>{
  admit(ask('Смена мест src/last.ts и src/first.ts'));
  assert.equal(reviewStatus(lineId(root)).reviews.length,10);
 });
+
+test('internal calls work with client defaults and preserve boolean predicates',()=>{
+
+ for(const client of ['codex','opencode','claude']){
+  const root=setup('boolean-'+client);
+  const ask=(t,fork)=>{const a=call(root,'blind',client+' accepting requests when '+t);
+   if(fork) a.tool_input.fork_turns=fork;else delete a.tool_input.fork_turns;
+   a.tool_input.task_name='flow_blind';return a};
+  const first=ask('!isAdmin');
+  admit(budgetHook(first,client));held(budgetHook(first,client));
+  held(budgetHook(ask('!isAdmin!!!','none'),client));
+  admit(budgetHook(ask('isAdmin','all'),client));
+  admit(budgetHook(ask('isAdmin && isOwner'),client));
+  admit(budgetHook(ask('isAdmin || isOwner'),client));
+  held(budgetHook(ask('isAdmin||isOwner','none'),client));
+  assert.equal(reviewStatus(lineId(root)).reviews.length,4);
+ }
+});
+test('a fresh examined local session can ask a distinct question without inheriting the release',()=>{
+ const root=setup('local-owner'),next=randomUUID(),dir=join(root,'.protokol','sostoyanie');
+ const run=(text)=>budgetHook(call(root,'blind',text,next),'codex');
+ admit(budgetHook(call(root,'blind','отмена задания'),'codex'));
+ held(run('утрата черновика'));
+ const epoch=randomUUID(), body='private fixture '+next;
+ const entry={id:next,cwd:root,epoch,sha256:hash(body)};
+ writeFileSync(join(dir,'vhod-'+next+'.txt'),body);
+ put(join(dir,'epoch-vhoda-'+next+'.json'),{эпоха:epoch});
+ const save=()=>put(join(dir,'sdano-'+next+'.json'),{вход:entry,эпоха:epoch,вопросов:7});
+ save();held(run('отмена задания'));admit(run('утрата черновика'));held(run('утрата черновика'));
+ entry.cwd=home;save();held(run('проверка чужого пути'));
+ assert.equal(reviewStatus(lineId(root)).reviews.length,2);
+});

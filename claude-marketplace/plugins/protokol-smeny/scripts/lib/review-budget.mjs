@@ -317,6 +317,8 @@ function reviewIdentity(text){
     .replace(/(?<=\d)[.,](?=\d)/gu," decimal ")
     .replace(/<=|≤/gu," lte ").replace(/>=|≥/gu," gte ")
     .replace(/!=|≠/gu," neq ").replace(/</gu," lt ").replace(/>/gu," gt ")
+    .replace(/&&|∧/gu," logicaland ").replace(/\|\||∨/gu," logicalor ")
+    .replace(/!+(?=[\p{L}\p{N}_$(])|¬/gu,m=>" logicalnot ".repeat(m.length))
     .match(/[\p{L}\p{N}]+/gu)??[];
   const noise=/^(?:the|a|an|in|of|to|on|for|and|please|review|verify|check|again|risk|risks|specific|additional|extra|new|challenge|blind|version|commit|риск(?:а|и|ов)?|дополнительн(?:ая|ый|ую|о)|повторн(?:ая|ый|ую|о)|нов(?:ая|ый|ую)|проверь(?:те)?|провер(?:ка|ку|ить)|пожалуйста|еще|раз|версия|коммит|на|при|из|и|с|по|для|в|после|обновленн(?:ый|ой)|v\d+)$/u;
   const ordered=words.filter(w=>!noise.test(w));
@@ -379,6 +381,22 @@ function reviewRole(params) {
   const a=/challenge|опроверг/iu.test(label), b=/blind|слеп/iu.test(label);
   return a && b ? "conflict" : a ? "challenge" : b ? "blind" : null;
 }
+// A new local review cannot inherit the original reviewer's release authority.
+function freshLocalReview(root,session){
+  if(!idOK(session))return false;
+  const dir=join(root,".protokol","sostoyanie");
+  try{
+    const read=(name,ext="json")=>{
+      const path=join(dir,name+"-"+session+"."+ext),st=lstatSync(path);
+      if(!st.isFile()||st.nlink!==1||st.isSymbolicLink()||relative(realpathSync.native(path),path))throw Error("receipt");
+      return readFileSync(path,"utf8");
+    };
+    const receipt=JSON.parse(read("sdano")), entry=receipt.вход;
+    const epoch=JSON.parse(read("epoch-vhoda")).эпоха;
+    return !!epoch&&entry?.id===session&&entry.cwd===root&&entry.epoch===epoch&&
+      receipt.эпоха===epoch&&receipt.вопросов>0&&entry.sha256===hashEvent(read("vhod","txt"));
+  }catch{return false;}
+}
 function submitReview(db,input,line,root,client,scope,role) {
   prepareAudit(db);
   const {tool_use_id:call,session_id:session}=input;
@@ -402,7 +420,9 @@ function submitReview(db,input,line,root,client,scope,role) {
   if(first){
     // A follow-up must identify a distinct risk, not merely change the call ID.
     const target=recipient(root,first,first.client,first.created);
-    if(!target||target.session!==session||first.client!==client)return deny("Сверь получателя пакета и принятую передачу.");
+    const local=target && !target.transferred && target.session===first.owner &&
+      target.session!==session && first.client===client && freshLocalReview(root,session);
+    if(!target||!local&&target.session!==session||first.client!==client)return deny("Сверь получателя пакета и принятую передачу.");
   }
   const digest=operationDigest(input,client,role);
   // A cosmetic role name or a fresh transport ID cannot create a new operation.
@@ -471,8 +491,7 @@ export function reviewEvent(input,line,root,adapter) {
   const cancelled=x=>x&&(x.cancelled||x.canceled||x.interrupted||x.is_replay||x.continue===false);
   if([input,input.metadata,params,params.metadata].some(cancelled)||
      bulk.has(kind)||nested(input)||resume.has(kind)||role==="conflict"||
-     !idOK(input.tool_use_id)||!idOK(input.session_id)||!line||!root||
-     kind==="spawnagent"&&params.fork_turns!=="none")return deny(failed);
+     !idOK(input.tool_use_id)||!idOK(input.session_id)||!line||!root)return deny(failed);
   if(!role)return deny("Выбери независимую роль challenge или blind для готового пакета.");
   try {
     const scope=reviewScope(root,line);
