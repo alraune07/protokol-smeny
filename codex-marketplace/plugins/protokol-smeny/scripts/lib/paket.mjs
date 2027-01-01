@@ -17,8 +17,8 @@
  */
 import { randomBytes } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { lstatSync, realpathSync, existsSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { join, relative } from "node:path";
 import { ПАПКА_СОСТОЯНИЯ, папкаСостояния } from "./sostoyanie.mjs";
 import { этоКод } from "./otpechatok.mjs";
 
@@ -67,50 +67,90 @@ export function веткаПроекта(корень) {
   return в && в !== "HEAD" ? в : "";
 }
 
-export const прочестьПакет = (корень, ветка) => {
-  const п = читать(файлПакетов(корень))[ветка];
-  return п && typeof п === "object" ? п : null;
-};
-
-export function открытьПакет(корень, ветка, что, сейчас = Date.now()) {
-  if (!ветка) return { ошибка: "ветку не узнать (нет git или голова отвязана): пакет называется по ветке" };
-  const все = читать(файлПакетов(корень));
-  все[ветка] = { открыт: true, что: String(что || "").slice(0, 300), когда: сейчас, итог: null, неНужна: null };
-  писать(корень, файлПакетов(корень), все);
-  return { ок: true };
+// Read and mutate the same branch registry. No code from the project is imported.
+function registry(root, branch) {
+  const local = join(root, ".claude", "pakety.json");
+  const common = файлПакетов(root);
+  for (const file of [local, common]) {
+    const stat=lstatSync(file,{throwIfNoEntry:false});
+    if(!stat)continue;
+    if(!stat.isFile()||stat.nlink!==1||stat.size>16777216||relative(realpathSync.native(file),file))
+      throw Error("unsafe package registry");
+    const bytes=readFileSync(file);
+    const all=JSON.parse(bytes.toString("utf8").replace(/^\uFEFF/u,""));
+    if(!all||typeof all!=="object"||Array.isArray(all))throw Error("invalid package registry");
+    const exists=Object.hasOwn(all,branch);
+    if(file===local && (!exists || !branch || branch==="HEAD" || Object.hasOwn(Object.prototype,branch)))continue;
+    const row=exists?all[branch]:null;
+    const native=file===local;
+    if(exists){
+      const opened=native?Date.parse(typeof row?.открытКогда==="string"?row.открытКогда:""):row?.когда;
+      if(!row||typeof row!=="object"||Array.isArray(row)||typeof row.открыт!=="boolean"||
+         !Number.isSafeInteger(opened)||opened<1||opened>Date.now()+300000||
+         (native && row.итоги!==undefined && !Array.isArray(row.итоги)))throw Error("invalid package");
+    }
+    return {file,all:Object.assign(Object.create(null),all),row,native,bytes};
+  }
+  return {file:common,all:Object.create(null),row:null,native:false};
 }
 
-/** Итог круга проверяющих: число находок и сколько проверяющих было. Только в открытом пакете. */
-export function записатьИтог(корень, ветка, число, ревизоров, отпечаток, сейчас = Date.now()) {
-  const все = читать(файлПакетов(корень));
-  const п = все[ветка];
-  if (!п || !п.открыт) return { ошибка: `пакет ветки «${ветка}» не открыт: сперва protokol-paket --открыть "что входит"` };
-  if (!Number.isInteger(число) || число < 0) return { ошибка: "N — число найденного, целое от нуля" };
-  if (!Number.isInteger(ревизоров) || ревизоров < 1) return { ошибка: "--ревизоров M — сколько проверяющих было, целое от единицы" };
-  п.итог = { число, ревизоров, когда: сейчас, отпечаток: отпечаток || null };
-  п.неНужна = null;
-  писать(корень, файлПакетов(корень), все);
-  return { ок: true };
+function projectRecord({row,native}) {
+  if(!row||!native)return row;
+  const когда=Date.parse(row.открытКогда);
+  const count=x=>Number.isSafeInteger(x)&&x>=0;
+  const last=(row.итоги??[]).filter(x=>{
+    const time=typeof x?.когда==="string"?Date.parse(x.когда):NaN;
+    return time>=когда&&time<=Date.now()+300000&&
+      (x.неНужна===true||count(x.находок)&&count(x.ревизоров));
+  }).at(-1);
+  const result=last?{когда:Date.parse(last.когда),отпечаток:last.отпечаток??null}:null;
+  return {открыт:row.открыт,что:row.что,когда,
+    итог:last&&!last.неНужна?{...result,число:last.находок,ревизоров:last.ревизоров}:null,
+    неНужна:last?.неНужна?result:null};
 }
 
-/** «Ревизия не нужна» — пакет без кода; замок сверит с диффом при отправке. */
-export function записатьНеНужна(корень, ветка, отпечаток, сейчас = Date.now()) {
-  const все = читать(файлПакетов(корень));
-  const п = все[ветка];
-  if (!п || !п.открыт) return { ошибка: `пакет ветки «${ветка}» не открыт: сперва protokol-paket --открыть "что входит"` };
-  п.неНужна = { когда: сейчас, отпечаток: отпечаток || null };
-  п.итог = null;
-  писать(корень, файлПакетов(корень), все);
-  return { ок: true };
+export function источникПакета(root,branch){
+  const r=registry(root,branch);
+  return {package:projectRecord(r),native:r.native};
+}
+export const прочестьПакет=(root,branch)=>источникПакета(root,branch).package;
+
+function change(root,branch,op,patch,now=Date.now()){
+  const r=registry(root,branch);
+  const old=projectRecord(r);
+  if(op==="open" && old?.открыт)return {ошибка:"Пакет уже открыт. Не сбрасывай результаты этой ветки."};
+  if(op!=="open" && !old?.открыт)return {ошибка:"Пакет ветки не открыт."};
+  if(op==="open" && old && now<=old.когда)return {ошибка:"Новое открытие должно быть позже предыдущего."};
+  if(op!=="close" && (!Number.isSafeInteger(now)||now<1||now>Date.now()+300000||
+      (old && now<old.когда)))return {ошибка:"Неверное время записи пакета."};
+  if(op==="close")r.row.открыт=false;
+  else if(op==="open"){
+    r.all[branch]=r.native?
+      {...r.row,открыт:true,что:patch.что,открытКогда:new Date(now).toISOString(),итоги:[]}:
+      {открыт:true,что:patch.что,когда:now,итог:null,неНужна:null};
+  }else if(r.native){
+    const value=patch.итог??patch.неНужна;
+    const item={когда:new Date(now).toISOString(),отпечаток:value.отпечаток};
+    (r.row.итоги??=[]).push(patch.итог?{...item,находок:value.число,ревизоров:value.ревизоров}:{...item,неНужна:true});
+  }else Object.assign(r.row,patch);
+  if(r.bytes?!readFileSync(r.file).equals(r.bytes):existsSync(r.file))throw Error("registry changed");
+  писать(root,r.file,r.all);
+  return {ок:true};
 }
 
-export function закрытьПакет(корень, ветка) {
-  const все = читать(файлПакетов(корень));
-  if (!все[ветка]) return { ошибка: `у ветки «${ветка}» пакета нет` };
-  все[ветка].открыт = false;
-  писать(корень, файлПакетов(корень), все);
-  return { ок: true };
+export function открытьПакет(root,branch,что,now=Date.now()){
+  if(!branch||branch==="HEAD")return {ошибка:"Не определена ветка пакета."};
+  return change(root,branch,"open",{что:String(что||"").slice(0,300)},now);
 }
+export function записатьИтог(root,branch,число,ревизоров,отпечаток,когда=Date.now()){
+  if(!Number.isSafeInteger(число)||число<0||!Number.isSafeInteger(ревизоров)||ревизоров<1)
+    return {ошибка:"Укажи число находок и проверяющих."};
+  return change(root,branch,"result",{итог:{число,ревизоров,когда,отпечаток:отпечаток||null},неНужна:null},когда);
+}
+export function записатьНеНужна(root,branch,отпечаток,когда=Date.now()){
+  return change(root,branch,"result",{неНужна:{когда,отпечаток:отпечаток||null},итог:null},когда);
+}
+export function закрытьПакет(root,branch){return change(root,branch,"close",{});}
 
 /** Основная ветка проекта: из настроек (`основная_ветка`), иначе origin/main, main, origin/master, master. */
 export function основнаяВетка(корень, н) {

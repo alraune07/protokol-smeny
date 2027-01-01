@@ -10,6 +10,7 @@ const root=resolve(process.argv[2]||join(here,'../claude-marketplace/plugins/pro
 const lib=file=>import(pathToFileURL(join(root,'scripts/lib',file+'.mjs')));
 const {rank,packageRisk}=await lib('review-budget');
 const {записатьДействие}=await lib('uchet');
+const libEntry=await lib('sostoyanie');
 const {запомнитьСтартСессии}=await lib('start');
 const env=Object.fromEntries(Object.entries(process.env).filter(([k])=>!/^GIT_|^CLAUDE_PROJECT_DIR$|^CLAUDE_CODE_SESSION_ID$/i.test(k)));
 const repo=()=>{
@@ -42,6 +43,10 @@ test('local handoff keeps the index and archives the journal without approving a
   const cfg={проект:'new project',передача:'docs/HANDOFF.md',журнал:'log.md',проверки:'node --test'};
   put('.protokol/nastroyki.json',JSON.stringify(cfg));put('docs/HANDOFF.md','old');put('log.md','unfinished work\n');
   запомнитьСтартСессии(dir,id,cfg);
+  // A local handoff also requires an exam for this session.
+  const gate=libEntry;
+  gate.поставитьМетку(dir,id,'startup');
+  gate.снятьМетку(dir,id,{вопросов:1});
   const run=(...extra)=>spawnSync(process.execPath,[join(root,'scripts/vyhod.mjs'),'--сессия',id,'--сдаю',...extra],{cwd:dir,env,encoding:'utf8',windowsHide:true});
   const state=join(dir,'.protokol/sostoyanie'), receipt=join(state,'smena-sdana-'+id+'.json');
   assert.notEqual(run().status,0);assert.equal(existsSync(receipt),false);

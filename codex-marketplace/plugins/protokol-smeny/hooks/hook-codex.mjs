@@ -11,7 +11,7 @@ import { найтиНастройки } from "../scripts/lib/nastroyki.mjs";
 import { начатьХод, началоХода, прочестьУчёт, записатьДействие } from "../scripts/lib/uchet.mjs";
 import { безНевидимых } from "../scripts/lib/chistka.mjs";
 import { записатьСостояние } from "../scripts/lib/sostoyanie.mjs";
-import { когдаСдана } from "../scripts/lib/porog.mjs";
+import { savedContext, allowedPoint, thresholdNotice } from "../scripts/lib/porog.mjs";
 import { docsLibrary } from "../scripts/lib/python-reference.mjs";
 import { entryAdvice, entryExamHold } from "./entry-skills.mjs";
 import {budgetHook} from "../scripts/lib/review-budget.mjs";
@@ -296,9 +296,8 @@ function run(input) {
   if (profile.есть && legacyEvents.has(event)) {
     const result = legacy(event, input);
     if (event === "PostToolUse" && !process.exitCode) {
-      const правки = прочестьУчёт(profile.корень, input.session_id).filter(row => row.вид === "правка").map(row => row.когда);
-      const сдана = когдаСдана(profile.корень, input.session_id, правки);
-      return сопровождатьИнструментCodex(result, input, { порогЗакрыт: !!сдана });
+      const saved = savedContext(profile.корень, input.session_id);
+      return сопровождатьИнструментCodex(result, input, {порогЗакрыт:saved || !allowedPoint(input)});
     }
     if (event === "Stop" && !process.exitCode) return дополнитьИтогCodex(result, input);
     if (event === "SessionStart" && !process.exitCode) {
@@ -310,9 +309,8 @@ function run(input) {
 
   if (event === "PostToolUse" || event === "Stop") {
     const м = памятьCodex(input);
-    if (м && м.занято >= м.порог) {
-      const заметка = "Порог памяти: " + м.занято + " из " + м.окно + ", порог " + м.порог +
-        ". Сохрани цель, проверки и следующий шаг в рабочей точке этого чата. Снимок сам по себе не подтверждает сдачу смены.";
+    if (м && м.занято >= м.порог && allowedPoint(input)) {
+      const заметка = thresholdNotice;
       if (event === "PostToolUse") return сопровождатьИнструментCodex(context(event, заметка), input);
       return дополнитьИтогCodex({ systemMessage: заметка }, input);
     }
@@ -335,14 +333,14 @@ let input;
 try {
   input = JSON.parse(readFileSync(0, "utf8"));
   let ownerNotice="";
-  const stopped=budgetHook(input,"codex",text=>{ownerNotice=text});
+  const stopped=manualWindowGuard(input)||budgetHook(input,"codex",text=>{ownerNotice=text});
   if(stopped){
     process.stdout.write(JSON.stringify(stopped));
   }else{
   // Один удостоверенный путь для всех Stop-веток и независимого Desktop reader.
   if (input.hook_event_name === "Stop") {
     input = входыПрибора(input)[0];
-    input.передачаКонтекста = контекстПередан(realpathSync.native(input.cwd),input.session_id);
+    input.передачаКонтекста = false;
   }
   const review = input.hook_event_name==="PreToolUse" ?
     (await import("../scripts/lib/review-pair.mjs")).release(input) : null;
@@ -389,14 +387,6 @@ try {
     }
   }
   let result = ordinary;
-  if (!process.exitCode && ordinary?.continue !== false && !запретПрибора(ordinary)) {
-    const physical = realpathSync.native(input.cwd);
-    const transfer = await переходDesktopCodex(input, { prepare: item => входПереходаCodex(item, { line: словоЛинии(item.cwd) }), projectTrusted: knownRoots.some(rule => trustedEntry(rule, physical, input)) });
-    if (transfer) result = { ...ordinary, ...transfer,
-      ...(transfer.hookSpecificOutput ? { hookSpecificOutput: { ...ordinary.hookSpecificOutput, ...transfer.hookSpecificOutput,
-        ...(ordinary.hookSpecificOutput?.additionalContext && transfer.hookSpecificOutput.additionalContext ?
-          { additionalContext: ordinary.hookSpecificOutput.additionalContext + "\n" + transfer.hookSpecificOutput.additionalContext } : {}) } } : {}) };
-  }
   if(!input.agent_id && !process.exitCode && result?.continue!==false && !запретПрибора(result) &&
       input.cwd && isAbsolute(input.cwd)){
     try {
@@ -414,4 +404,16 @@ try {
 } catch (error) {
   process.stderr.write("Протокол Codex: " + безНевидимых(error.message) + "\n");
   process.exitCode = input?.hook_event_name === "PreToolUse" ? 2 : 1;
+}
+
+// Manual shifts: a stalled transfer may prevent a duplicate window, never editing.
+function manualWindowGuard(input) {
+  if(input?.hook_event_name!=="PreToolUse" ||
+     !/^(?:mcp__codex_app(?:__|\.)|codex_app\.)?(?:create_thread|handoff_thread)$/.test(input.tool_name??""))return null;
+  const cwd=realpathSync.native(input.cwd);
+  const cfg=найтиНастройки(cwd);
+  const folder=join(cfg?.корень||cwd,".protokol","sostoyanie");
+  if(!cfg?.есть && !knownRoots.some(rule=>trustedEntry(rule,cwd,input)) && !existsSync(folder))return null;
+  return {hookSpecificOutput:{hookEventName:"PreToolUse",permissionDecision:"deny",
+    permissionDecisionReason:"Окно открывает владелец. Не повторяй попытку с неизвестным результатом. Продолжай поручение в текущем чате."}};
 }

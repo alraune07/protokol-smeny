@@ -293,32 +293,7 @@ function operationDigest(input,client,role){
 // Keep the original request/grant/call tables and all historical debits.
 // R-218: the line's branch package is the review unit. The release gate
 // verifies actual reports, tests and the reviewed revision separately.
-import { веткаПроекта, прочестьПакет } from "./paket.mjs";
-// The native branch registry is authoritative when it has a record.
-// Read data only, never import project code into a trusted hook.
-function nativePackage(root,branch){
-  if(!branch||branch==="HEAD"||Object.hasOwn(Object.prototype,branch))return null;
-  const path=join(root,".claude","pakety.json");
-  const st=lstatSync(path,{throwIfNoEntry:false});
-  if(!st)return null;
-  if(!st.isFile()||st.nlink!==1||st.size>16777216||relative(realpathSync.native(path),path))
-    throw Error("unsafe package registry");
-  const all=JSON.parse(readFileSync(path,"utf8").replace(/^\uFEFF/u,""));
-  const record=x=>x!==null&&typeof x==="object"&&!Array.isArray(x);
-  if(!record(all))throw Error("invalid package registry");
-  if(!Object.hasOwn(all,branch))return null;
-  const row=all[branch];
-  const opened=typeof row?.открытКогда==="string"?Date.parse(row.открытКогда):NaN;
-  if(!record(row)||typeof row.открыт!=="boolean"||!validMillis(opened)||
-     (row.итоги!==undefined&&!Array.isArray(row.итоги)))throw Error("invalid native package");
-  const count=x=>Number.isSafeInteger(x)&&x>=0;
-  const done=(row.итоги??[]).some(x=>{
-    const time=typeof x?.когда==="string"?Date.parse(x.когда):NaN;
-    return time>=opened&&time<=Date.now()+300000&&
-      (x.неНужна===true||count(x.находок)&&count(x.ревизоров));
-  });
-  return {открыт:row.открыт,когда:opened,итог:done};
-}
+import { веткаПроекта, источникПакета } from "./paket.mjs";
 
 // Store only a digest. Presentation, transport labels and a new commit
 // are not new risk evidence. Keep negations, targets and failure modes.
@@ -329,14 +304,20 @@ function reviewIdentity(text){
     .replace(/\p{Cf}/gu,"").replace(/\b[a-f0-9]{7,64}\b/gu," ")
     .match(/[\p{L}\p{N}]+/gu)??[];
   const noise=/^(?:the|a|an|in|of|to|on|for|and|please|review|verify|check|again|risk|risks|specific|additional|extra|new|challenge|blind|version|commit|риск(?:а|и|ов)?|дополнительн(?:ая|ый|ую|о)|повторн(?:ая|ый|ую|о)|нов(?:ая|ый|ую)|проверь(?:те)?|провер(?:ка|ку|ить)|пожалуйста|еще|раз|версия|коммит|на|при|из|и|с|по|для|в|после|обновленн(?:ый|ой)|v\d+)$/u;
-  const terms=[...new Set(words.filter(w=>!noise.test(w)))].sort();
-  return {logical:"v3:"+hashEvent(JSON.stringify(terms)),terms:terms.length};
+  const ordered=words.filter(w=>!noise.test(w));
+  const rolesInPhrase=/^(?:from|to|into|из|в|от|к|с|на|для|до)$/u;
+  const directional=words.some(w=>rolesInPhrase.test(w));
+  const meaning=words.filter(w=>!noise.test(w)||rolesInPhrase.test(w)||(directional&&w==="a"));
+  const terms=meaning.filter((word,i)=>word!==meaning[i-1]);
+  const subject=terms.filter(w=>!/^(?:whole|complete|entire|full|package|second|повторить|повторно|весь|пакет|перепроверь|заново)$/u.test(w));
+  // v3 stored an unordered set. Compare historic charges without writing them again.
+  const prior="v3:"+hashEvent(JSON.stringify([...new Set(ordered)].sort()));
+  return {logical:"v4:"+hashEvent(JSON.stringify(terms)),prior,terms:subject.length};
 }
 
 function reviewScope(root,line) {
   const branch=веткаПроекта(root);
-  const native=nativePackage(root,branch);
-  const pkg=native??(branch && прочестьПакет(root,branch));
+  const {native,package:pkg}=branch?источникПакета(root,branch):{native:false,package:null};
   const version=snapshot(root);
   const opened=Number.isSafeInteger(pkg?.когда) ? pkg.когда : null;
   const id=hashEvent(JSON.stringify([line,branch,opened??version]));
@@ -345,12 +326,13 @@ function reviewScope(root,line) {
 
 // Link pre-upgrade HEAD-based debits without rewriting any call or result.
 function previousScopes(db,line,scope){
-  if(!scope.native)return [scope.id];
+  if(scope.opened==null)return [scope.id];
   const old=db.prepare("SELECT DISTINCT scope,version FROM package_reviews WHERE line=? AND created>=?").all(line,scope.opened);
   return [scope.id,...old.filter(r=>r.scope!==scope.id&&r.scope===hashEvent(JSON.stringify([line,scope.branch,r.version]))).map(r=>r.scope)];
 }
 
 function prepareAudit(db) {
+  db.exec("CREATE TABLE IF NOT EXISTS review_merge_calls(line TEXT,call TEXT,digest TEXT NOT NULL,PRIMARY KEY(line,call))");
   db.exec("CREATE TABLE IF NOT EXISTS review_operations(line TEXT,scope TEXT,role TEXT,logical TEXT,dispatch TEXT,PRIMARY KEY(line,scope,role,logical))");
   db.exec("CREATE TABLE IF NOT EXISTS review_merges(line TEXT,call TEXT,session TEXT,scope TEXT,completed INTEGER,PRIMARY KEY(line,call))");
   db.exec("CREATE TABLE IF NOT EXISTS package_reviews("+
@@ -364,10 +346,13 @@ function reviewRole(params) {
   const a=/challenge|опроверг/iu.test(label), b=/blind|слеп/iu.test(label);
   return a && b ? "conflict" : a ? "challenge" : b ? "blind" : null;
 }
-function submitReview(db,input,line,root,client,scope,role,risk) {
+function submitReview(db,input,line,root,client,scope,role) {
   prepareAudit(db);
   const {tool_use_id:call,session_id:session}=input;
   if(!matchesGeneration(input,scope.id,line)||input.assignment_id!=null&&input.assignment_id!==scope.id)return deny(failed);
+  if([input,input.metadata,input.tool_input].some(x=>x&&(
+      x.version!=null&&x.version!==scope.version||x.target_line!=null&&x.target_line!==line||
+      x.review_role!=null&&x.review_role!==role||x.assignment_id!=null&&x.assignment_id!==scope.id)))return deny(failed);
   const seen=previousScopes(db,line,scope);
   const marks=seen.map(()=>"?").join(",");
   if(db.prepare("SELECT 1 FROM review_merges WHERE line=? AND scope IN ("+marks+") AND completed IS NOT NULL").get(line,...seen))
@@ -375,23 +360,20 @@ function submitReview(db,input,line,root,client,scope,role,risk) {
   if(scope.closed)return deny("Пакет закрыт.");
   const params=input.tool_input;
   const text=[params.message,params.prompt,params.description].find(x=>typeof x==="string"&&x.trim())??"";
-  const specific=/(?:риск|risk|угроз|дефект|уязвим|регресси)/iu.test(text)&&text.trim().split(/\s+/u).length>=3;
-  if(scope.finished&&!specific)return deny("Итог записан. Укажи конкретный оставшийся риск.");
-  if(!roles.slice(0,risk).includes(role))return deny("Для этой роли нет основания по риску пакета.");
+  // Risk determines release evidence. Internal roles are independent of that level.
+  const {logical,prior,terms}=reviewIdentity(text);
+  if(!text.trim())return deny("Пустое поручение.");
   if(db.prepare("SELECT 1 FROM calls WHERE line=? AND id=?").get(line,call))
     return deny("Ранее учтённый вызов.");
   const first=db.prepare("SELECT owner,created,client FROM package_reviews WHERE line=? AND scope IN ("+marks+") ORDER BY rowid LIMIT 1").get(line,...seen);
   if(first){
     // A follow-up must identify a distinct risk, not merely change the call ID.
-    const previous=db.prepare("SELECT 1 FROM package_reviews WHERE line=? AND scope IN ("+marks+") AND role=?").get(line,...seen,role);
-    if(previous&&(!specific||reviewIdentity(text).terms===0))return deny("Опиши отдельный существенный риск для дополнительной проверки.");
     const target=recipient(root,first,first.client,first.created);
     if(!target||target.session!==session||first.client!==client)return deny("Сверь получателя пакета и принятую передачу.");
   }
   const digest=operationDigest(input,client,role);
   // A cosmetic role name or a fresh transport ID cannot create a new operation.
   // The full digest, including all arguments, still binds the delivery result.
-  const {logical}=reviewIdentity(text);
   // Earlier versions stored a digest alone. Only an exact match to the
   // original text can safely supply a missing canonical identity. Do not
   // discard a historical debit just because a new spelling hashes differently.
@@ -400,16 +382,17 @@ function submitReview(db,input,line,root,client,scope,role,risk) {
     "ON o.line=p.line AND o.scope=p.scope AND o.role=p.role AND o.dispatch=p.dispatch "+
     "WHERE p.line=? AND p.scope IN ("+marks+") AND p.role=?").all(line,...seen,role);
   if(past.length){
+    if(!terms)return deny("Повтор без самостоятельного вопроса.");
     db.exec("CREATE TABLE IF NOT EXISTS review_canonical(line TEXT,dispatch TEXT,logical TEXT,PRIMARY KEY(line,dispatch))");
     for(const row of past){
       if(row.logical===legacy){
         db.prepare("INSERT OR IGNORE INTO review_canonical VALUES(?,?,?)").run(line,row.dispatch,logical);
         return deny("Повтор той же ревизии удержан.");
       }
-      const known=row.logical?.startsWith("v3:") ? row.logical :
+      const known=/^v[34]:/.test(row.logical??"") ? row.logical :
         db.prepare("SELECT logical FROM review_canonical WHERE line=? AND dispatch=?").get(line,row.dispatch)?.logical;
       if(!known)return deny("Не удалось отличить новый риск от прежнего. Сверь исходное обоснование этой роли.");
-      if(known===logical)return deny("Повтор той же ревизии удержан.");
+      if(known===logical || known===prior)return deny("Повтор той же ревизии удержан.");
     }
   }
   const count=db.prepare("INSERT OR IGNORE INTO package_reviews VALUES(?,?,?,?,?,?,?,?,?,?)")
@@ -459,10 +442,9 @@ export function reviewEvent(input,line,root,adapter) {
   try {
     const scope=reviewScope(root,line);
     if(adapter&&!["codex","opencode","claude"].includes(adapter))return deny(failed);
-    const risk=packageRisk(root);
     const currentScope=reviewScope(root,line);
     if(currentScope.id!==scope.id||currentScope.version!==scope.version||currentScope.closed||currentScope.finished!==scope.finished)return deny(failed);
-    return transaction(db=>submitReview(db,input,line,root,client,currentScope,role,risk));
+    return transaction(db=>submitReview(db,input,line,root,client,currentScope,role));
   }catch{return deny(failed);}
 }
 
@@ -479,13 +461,18 @@ export function expectMerge(input,line){
   if(!command.includes(scope.version)||scope.version==="unversioned")return;
   transaction(db=>{
     prepareAudit(db);
-    const first=db.prepare("SELECT owner,created,client FROM package_reviews WHERE line=? AND scope=? ORDER BY rowid LIMIT 1")
-      .get(line,scope.id);
+    const aliases=previousScopes(db,line,scope);
+    const marks=aliases.map(()=>"?").join(",");
+    const first=db.prepare("SELECT owner,created,client FROM package_reviews WHERE line=? AND scope IN ("+marks+") ORDER BY rowid LIMIT 1")
+      .get(line,...aliases);
     if(!first||recipient(root,first,first.client,first.created)?.session!==input.session_id)return;
-    if(!db.prepare("SELECT 1 FROM package_reviews WHERE line=? AND scope=? AND version=?")
-        .get(line,scope.id,scope.version))return;
-    db.prepare("INSERT OR IGNORE INTO review_merges VALUES(?,?,?,?,NULL)")
+    if(!db.prepare("SELECT 1 FROM package_reviews WHERE line=? AND scope IN ("+marks+") AND version=?")
+        .get(line,...aliases,scope.version))return;
+    if(input.cancelled||input.canceled||input.interrupted||!matchesGeneration(input,scope.id,line))return;
+    const added=db.prepare("INSERT OR IGNORE INTO review_merges VALUES(?,?,?,?,NULL)")
       .run(line,input.tool_use_id,input.session_id,scope.id);
+    if(added.changes===1)db.prepare("INSERT INTO review_merge_calls VALUES(?,?,?)")
+      .run(line,input.tool_use_id,operationDigest(input,"merge","receipt"));
   });
 }
 
@@ -496,7 +483,9 @@ function finishMerge(input,line){
     prepareAudit(db);
     const match=db.prepare("SELECT scope FROM review_merges WHERE line=? AND call=? AND session=? AND completed IS NULL")
       .get(line,input.tool_use_id,input.session_id);
-    if(!match||!r)return;
+    if(!match||!r||!matchesGeneration(input,match.scope,line))return;
+    const start=db.prepare("SELECT digest FROM review_merge_calls WHERE line=? AND call=?").get(line,input.tool_use_id);
+    if(!start||start.digest!==operationDigest(input,"merge","receipt"))return;
     const pending=m=>m && (m.error||m.isError||m.is_error||m.interrupted||m.cancelled||m.canceled||
       m.timed_out||m.timedOut||m.killed||m.aborted||m.signal||m.running||m.pending||m.background||
       m.run_in_background||m.ok===false||m.success===false||m.completed===false);
@@ -537,6 +526,7 @@ export function reviewStatus(line){
 export function budgetHook(input,adapter,notice) {
   const kind=actionName(input);
   const event=input.hook_event_name;
+  if(create.has(kind)&&!reviewRole(input.tool_input??{}))return null;
   const launch=event==="PreToolUse" && (create.has(kind)||resume.has(kind)||bulk.has(kind));
   const completed=event==="PostToolUse" && (create.has(kind)||resume.has(kind));
   const merge=event==="PostToolUse" && /\bmerge\b/.test(input.tool_input?.command??input.tool_input?.cmd??"");

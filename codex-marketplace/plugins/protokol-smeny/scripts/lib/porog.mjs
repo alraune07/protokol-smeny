@@ -107,12 +107,15 @@ export function порогВзят(путьЗаписи, н, вход = { transc
 const файлСдачи = (корень, сессия) => join(папкаСостояния(корень), `smena-sdana-${чистыйНомер(сессия)}.json`);
 
 /** Метку сдачи ставит ТОЛЬКО зелёный выход с --сдаю (protokol-vyhod); агенту запись в папку состояния заперта. */
-export function поставитьМеткуСдачи(корень, сессия, остаток = null) {
+export function поставитьМеткуСдачи(корень, сессия, остаток = null, передача = null) {
   if (!чистыйНомер(сессия)) return false;
-  writeFileSync(файлСдачи(корень, сессия), JSON.stringify({
+  const last = checkpoint(корень, сессия);
+  const archives = last ? [...(last.archives || []), last.когда] : [];
+  записатьСостояние(файлСдачи(корень, сессия), JSON.stringify({
+    продолжение:true, передача, archives, эпоха:прочестьЭпохуВхода(корень,сессия)?.эпоха,
     сессия, корень: realpathSync.native(корень), когда: Date.now(),
     ...(Array.isArray(остаток) ? { местная: true, release: false, остаток } : {}),
-  }), "utf8");
+  }));
   return true;
 }
 
@@ -260,4 +263,69 @@ export function текстТекущихЗаявлений(текст) {
     const остаток = п.replace(ФОРМА_СМЕНЫ, () => { смена = true; return " "; });
     return смена ? остаток.replace(/,\s*(?:а|но|зато|однако)\s+(?=(?:я|мы)\s)/giu, "\n") : остаток;
   }).join("\n");
+}
+
+import {прочестьЭпохуВхода, записатьСостояние} from "./sostoyanie.mjs";
+export const endNote="Сдача сохранена. Продолжай поручение здесь, если владелец его не остановил.";
+export function checkpoint(root,id){
+ if(!когдаСдана(root,id))return null;
+ const x=sessionJson(файлСдачи(root,id));
+ return x?.сессия===id && x.корень===realpathSync.native(root) ? x : null;
+}
+export function savedContext(root,id){
+ const x=checkpoint(root,id);
+ return !!x?.эпоха && x.эпоха===прочестьЭпохуВхода(root,id)?.эпоха;
+}
+export const manualNotice="Порог памяти. Сохрани задачу, сделанное, изменения, проверки, решения и остаток. Выполни штатную сдачу своей линии. После полной сдачи продолжай то же поручение здесь. После сжатия пройди вход и экзамен. Учитывай явную остановку владельца.";
+export const manualGuide="Продолжение работы · К-131\nВ каждом новом окне и после сжатия пройди полный вход и экзамен своей линии. Сверь передачу, журнал, книгу решений и последнее поручение. Сохраняй ход работы и факты проверок, записывай решения с источником. На пороге памяти проверь резервный снимок, закончи текущий шаг, обнови документы и выполни штатную местную сдачу. Продолжай исходное поручение в том же окне без нового запроса. При сжатии восстанови цель и остаток после входа. Новые окна открывает владелец. Не создавай и не архивируй окна автоматически. Если владелец остановил работу, не возобновляй её.\nДля внутренней проверки выбирай нужную роль по задаче. Для отдельного вопроса доступны дополнительные независимые проверки без согласования и без обязательных слов. Не повторяй тот же вызов. Уровень риска определяет рекомендации и требования к выпуску. До отправки проверь полномочия, точную версию, испытания и приёмку.";
+function sessionJson(file){
+  try{
+    const stat=lstatSync(file);
+    if(!stat.isFile()||stat.nlink!==1||stat.size>1048576||realpathSync.native(file)!==file)return null;
+    return JSON.parse(readFileSync(file,"utf8").replace(/^\uFEFF/,""));
+  }catch{return null}
+}
+
+// Same-window handoff. Store a bounded local copy, never a release record.
+import { createHash as pointHash } from "node:crypto";
+import { relative as pointRel, isAbsolute as pointAbs, sep as pointSep } from "node:path";
+import { путьПередачи as pointHandoff } from "./start.mjs";
+import { путьЖурнала as pointJournal } from "./zhurnal.mjs";
+export const thresholdNotice="Порог памяти. Обнови журнал, решения, передачу и остаток. Выполни штатную местную сдачу. Продолжай то же поручение в этом окне без нового сообщения владельца. После сжатия пройди собственный вход и экзамен. Не возобновляй остановленное.";
+export function allowedPoint(input){
+ return !!input && !input.agent_id && !input.parent_id && !input.is_subagent &&
+   !input.cancelled && !input.canceled && !input.interrupted && input.continue!==false &&
+   input.permission_mode!=="plan" && input.collaboration_mode?.mode!=="plan" &&
+   !["cancelled","canceled","user_cancelled","interrupted"].includes(input.reason);
+}
+export function thresholdPoint(root,id,settings,input,usage){
+ if(!allowedPoint(input)||!id||id!==чистыйНомер(id)||!usage||
+    !(usage.занято>=usage.порог && usage.порог>0)||savedContext(root,id))return "";
+ const cwd=realpathSync.native(root);
+ const state=папкаСостояния(cwd);
+ const epoch=прочестьЭпохуВхода(cwd,id)?.эпоха;
+ const hash=pointHash("sha256").update(id).digest("hex");
+ const file=join(state,"threshold-"+hash+"-"+(epoch||"entry")+".json");
+ if(realpathSync.native(state)!==state || !state.startsWith(cwd+pointSep))throw Error("unsafe snapshot path");
+ if(existsSync(file)){
+   const old=sessionJson(file);
+   if(old?.session===id && old?.cwd===cwd && old?.epoch===epoch && old?.exit===false)return file;
+   throw Error("unverified previous snapshot");
+ }
+ const parts={};
+ for(const [name,path] of [["handoff",pointHandoff(cwd,settings)],["journal",pointJournal(cwd,settings)],
+    ["point",join(cwd,".codex-checkpoints","zhurnal-codex-"+hash+".md")]]){
+   if(!path || !existsSync(path))continue;
+   const rel=pointRel(cwd,path);
+   if(pointAbs(rel)||rel===".."||rel.startsWith(".."+pointSep)||realpathSync.native(path)!==path)continue;
+   const stat=lstatSync(path);
+   if(!stat.isFile()||stat.nlink!==1||stat.size>16777216)continue;
+   const bytes=readFileSync(path);
+   const max=131072;
+   parts[name]={path:rel,bytes:bytes.length,sha256:pointHash("sha256").update(bytes).digest("hex"),
+     partial:bytes.length>max,text:(name==="handoff"?bytes.subarray(0,max):bytes.subarray(-max)).toString("utf8")};
+ }
+ const value={session:id,cwd,epoch,at:Date.now(),usage,parts,exit:false,release:false};
+ writeFileSync(file,JSON.stringify(value),{encoding:"utf8",flag:"wx",mode:0o600});
+ return file;
 }

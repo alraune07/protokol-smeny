@@ -136,6 +136,7 @@ function входМерки(native, proof, authorization, { projectTrusted, repe
 // Delivery guards apply to automation. They do not own an interactive chat.
 // The host applies independent project, permissions and release checks first.
 export async function переходDesktopCodex(input,options={}) {
+  if(!политикаПерехода(input?.cwd,"codex"))return null;
   // Stop block delivers the next instruction once. It is not a tool denial.
   if(input.hook_event_name!=="PreToolUse" || name(input)==="create_thread")
     return routeTransfer(input,options);

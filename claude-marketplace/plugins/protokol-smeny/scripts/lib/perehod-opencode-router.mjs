@@ -119,9 +119,7 @@ export function роутерПереходаOpenCode(ctx, directory, { projectTr
     if(undated.get(key)?.signature!==signature)undated.set(key,{signature,at:Date.now()});
     return undated.get(key).at;
   }
-  const policy = () => {
-    return профильOpenCode(cwd, { projectTrusted }) ? policyFor(cwd, "opencode") : null;
-  };
+  const policy = () => null;
   const path = id => join(папкаСостояния(cwd), "perehod-epoch-" + id + ".json");
   const load = id => valid(id) ? обычныйJSON(path(id)) : null;
   const save = (id, value) => записатьСостояние(path(id), JSON.stringify(value));
@@ -237,11 +235,13 @@ export function роутерПереходаOpenCode(ctx, directory, { projectTr
   }
   return {
     async beforeStop(id,deliver){
+      if(!policy())return false;
       if(typeof deliver!=="function")return null;
       const accepted=await entry(id,true,deliver);
       return accepted?.reason==="notice-delivery"?"returned":accepted?.notice&&accepted.action==="done"?"sent":null;
     },
     async retired(id,sourceOnly=false,input) {
+      if(!sourceOnly)return false;
       // Preserve eligibility, late cancellation, acknowledgement and duplicate
       // suppression. A genuine local user message releases tool use only.
       const retired=await this.trackTransfer(id,sourceOnly,input);
@@ -363,6 +363,7 @@ export function роутерПереходаOpenCode(ctx, directory, { projectTr
       }catch{return true;}
     },
     async trackTransfer(id,sourceOnly,input) {
+      if(!policy())return false;
       if(!valid(id) || !policy())return false;
       if(!sourceOnly){
         // The pre-tool gate must run before a tool can change the project.
@@ -450,6 +451,7 @@ export function роутерПереходаOpenCode(ctx, directory, { projectTr
       save(id, { id, cwd, epoch: reason + ":" + at, epochAt: at, nativeStartAt });
     },
     async afterTool(id, usage) {
+      if(!policy())return backupAfterTool(cwd,id,usage);
       if (!policy() || !valid(id)) return;
       if (await this.retired(id,true))return;
       const result = await entry(id);
@@ -568,4 +570,18 @@ export function роутерПереходаOpenCode(ctx, directory, { projectTr
       return выполнитьПереход(input, { store: хранилищеПереходов(cwd), transport });
     },
   };
+}
+
+import {thresholdPoint,allowedPoint,thresholdNotice,savedContext} from "./porog.mjs";
+import {найтиНастройки as lookupConfig} from "./nastroyki.mjs";
+function backupAfterTool(cwd,id,usage){
+ if(!id||!allowedPoint(usage)||!Number.isFinite(usage.used)||!(usage.threshold>0&&usage.used>=usage.threshold))return;
+ const event={...usage,cwd,session_id:id};
+ try{
+  const cfg=lookupConfig(cwd);
+  if(!cfg?.есть || cfg.ошибка)return thresholdNotice;
+  if(savedContext(cfg.корень,id))return;
+  const path=thresholdPoint(cfg.корень,id,cfg.настройки,event,{занято:usage.used,порог:usage.threshold});
+  if(path)return "Резерв сохранён в "+path+". "+thresholdNotice;
+ }catch{return "Проверь сохранение рабочей точки. "+thresholdNotice}
 }

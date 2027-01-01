@@ -1,3 +1,4 @@
+import {thresholdNotice,allowedPoint} from "../scripts/lib/porog.mjs";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { closeSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, writeFileSync } from "node:fs";
@@ -354,6 +355,7 @@ function последняяГраницаCodex(path, session = "", слово = 
 
 export function напомнитьПорогCodex(итог, вход) {
   if (вход?.hook_event_name !== "PostToolUse" || итог?.continue === false || запретПрибора(итог)) return итог;
+  if (!allowedPoint(вход))return итог;
   let снимок;
   try { снимок = снимокПорогаCodex(вход); }
   catch (error) { process.stderr.write("Резерв порога Codex не записан: " + error.message + "\n"); }
@@ -361,13 +363,7 @@ export function напомнитьПорогCodex(итог, вход) {
   if (свояСдачаCodex(вход, снимок.эпоха)) return итог;
   const output = итог.hookSpecificOutput || {};
   if (output.hookEventName && output.hookEventName !== "PostToolUse") return итог;
-  const hint = "Порог памяти превышен: " + снимок.память.занято + "/" + снимок.память.окно +
-    ", порог " + снимок.память.порог + ". Автоматический резерв: " + JSON.stringify(снимок.путь) +
-    ". Сохрани свежую цель, проверенное сделанное, решения, следующий шаг и блокеры в личной рабочей точке. " +
-    "Затем пройди штатный скил выхода своей линии. В Codex прочти его SKILL.md штатным чтением файла, " +
-    "не вызывай отсутствующий инструмент Skill. Резерв и отправка напоминания не означают сдачу. " +
-    "Не начинай новую предметную работу; заверши доступные шаги закрытия, сохрани точный блокер, если выход удержан. " +
-    "Отмена владельца и режим плана сохраняют приоритет.";
+  const hint = "Резерв порога "+JSON.stringify(снимок.путь)+". "+thresholdNotice;
   return { ...итог, hookSpecificOutput: { ...output, hookEventName: "PostToolUse",
     additionalContext: [output.additionalContext, hint].filter(Boolean).join("\n") } };
 }

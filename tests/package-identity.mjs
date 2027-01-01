@@ -139,3 +139,90 @@ test('HTTP outcomes differ, version padding and correction suffixes do not',()=>
   held(check('Риск повтора заявки при HTTP 401 v2'));
   assert.equal(reviewStatus(lineId(root)).reviews.length,2);
 });
+
+const {DatabaseSync:RegistryDb}=await import('node:sqlite');
+const {packageRisk,expectMerge}=await import(url);
+const packages=await import(pathToFileURL(join(host,'scripts/lib/paket.mjs')).href);
+function low(name,filename){
+ const root=setup(name);
+ git(root,'rm','-q','hooks/entry.mjs');
+ mkdirSync(join(root,filename.split('/')[0]),{recursive:true});
+ writeFileSync(join(root,filename),'Revision\n');
+ git(root,'add',filename);git(root,'commit','-qm','single change');
+ return root;
+}
+for(const [profile,path,level,client] of [['green','docs/notes.md',0,'codex'],['yellow','src/code.js',1,'opencode'],['amber','src/case.ts',1,'claude']]){
+ test(profile+' supports independent roles after a recorded result, without magic words',()=>{
+  const root=low(profile,path),line=lineId(root);
+  assert.equal(packageRisk(root,git(root,'rev-parse','HEAD')),level);
+  assert.equal(packages.открытьПакет(root,'release','review',stamp).ок,true);
+  assert.equal(packages.записатьИтог(root,'release',0,1,'fixed').ок,true);
+  const x=call(root,'blind','Копирование данных из архива в очередь');
+  const run=ev=>budgetHook(ev,client);
+  admit(run(x));
+  held(run(x));
+  held(run({...x,tool_input:{...x.tool_input,message:'Другая задача'}}));
+  held(run(call(root,'blind','КОПИРОВАНИЕ данных из архива в очередь!!!')));
+  admit(run(call(root,'blind','Копирование данных из очереди в архив')));
+  admit(run(call(root,'challenge','Отмена во время сохранения')));
+  admit(run(call(root,'blind','Изоляция чужой рабочей копии')));
+  admit(run(call(root,'challenge','Граница таймаута')));
+  held(run({...call(root,'challenge','Отмена'),cancelled:true}));
+  held(run({...call(root,'blind','Доставка'),assignment_id:'another'}));
+  held(run({...call(root,'blind','Загрузка'),target_line:'other'}));
+  assert.equal(reviewStatus(line).reviews.length,5);
+  assert.equal(packageRisk(root,git(root,'rev-parse','HEAD')),level);
+ });
+}
+test('direction survives normalisation, spelling and delivery retries do not',()=>{
+ const root=setup('direction');
+ const ask=message=>budgetHook(call(root,'blind',message),'codex');
+ admit(ask('Risk of copying production data to staging'));
+ admit(ask('Risk of copying staging data to production'));
+ admit(ask('Копирование из A в B'));
+ admit(ask('Копирование в A из B'));
+ held(ask('REVIEW: copying production DATA to staging!'));
+ held(ask('Copying staging data to production, after correction'));
+});
+test('native branch and common lifecycle agree through result, closure and reopen',()=>{
+ const root=setup('native-lifecycle');
+ native(root,stamp);
+ const other=join(root,'.protokol/sostoyanie/pakety.json');
+ put(other,{release:{открыт:true,когда:stamp-20,что:'stale'}});
+ const ask=()=>budgetHook(call(root,'blind','Граница транзакции'),'codex');
+ assert.equal(packages.прочестьПакет(root,'release').когда,stamp);
+ assert.equal(packages.записатьИтог(root,'release',2,3,'v1').ок,true);
+ assert.equal(packages.прочестьПакет(root,'release').итог.число,2);
+ assert.equal(packages.открытьПакет(root,'release','reset').ок,undefined);
+ assert.equal(packages.закрытьПакет(root,'release').ок,true);
+ held(ask());
+ assert.equal(packages.открытьПакет(root,'release','next').ок,true);
+ assert.equal(packages.прочестьПакет(root,'release').итог,null);
+ assert.equal(packages.записатьНеНужна(root,'release','v2').ок,true);
+ assert.equal(packages.прочестьПакет(root,'release').неНужна.отпечаток,'v2');
+ admit(ask());
+ const row=JSON.parse(readFileSync(join(root,'.claude/pakety.json'))).release;
+ assert.equal(row.открыт,true);assert.equal(row.итоги.at(-1).неНужна,true);
+ assert.equal(JSON.parse(readFileSync(other)).release.что,'stale');
+});
+test('a successful merge also closes pre-registry review identities',()=>{
+ const root=setup('merge-migration'),line=lineId(root);
+ admit(budgetHook(call(root,'challenge','Архив после сбоя'),'codex'));
+ native(root,stamp);
+ const make=()=>({cwd:root,session_id:owner,tool_use_id:randomUUID(),tool_name:'Bash',
+   tool_input:{command:'git merge --ff-only '+git(root,'rev-parse','HEAD')}});
+ for(const result of [{exit_code:1},{stdout:'Exit code: 0'},{running:true,exit_code:0},{cancelled:true,exit_code:0}]){
+  const ev=make();expectMerge(ev,line);
+  budgetHook({...ev,hook_event_name:'PostToolUse',tool_response:result},'codex');
+ }
+ const log=new RegistryDb(join(home,'.config/protokol-smeny/review-budget.sqlite'));
+ assert.equal(log.prepare('SELECT count(*) AS n FROM review_merges WHERE line=? AND completed IS NOT NULL').get(line).n,0);
+ const fake=make();expectMerge(fake,line);
+ budgetHook({...fake,tool_input:{command:'git merge --ff-only '+'0'.repeat(40)},hook_event_name:'PostToolUse',tool_response:{exit_code:0}},'codex');
+ assert.equal(log.prepare('SELECT count(*) AS n FROM review_merges WHERE line=? AND completed IS NOT NULL').get(line).n,0);
+ const ev=make();expectMerge(ev,line);
+ budgetHook({...ev,hook_event_name:'PostToolUse',tool_response:{exit_code:0}},'codex');
+ assert.equal(log.prepare('SELECT count(*) AS n FROM review_merges WHERE line=? AND completed IS NOT NULL').get(line).n,1);
+ log.close();
+ held(budgetHook(call(root,'blind','Иной вопрос после слияния'),'codex'));
+});
