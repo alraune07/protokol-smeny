@@ -158,7 +158,7 @@ function onlyStateInputs(command) {
     let end=i+1;
     while(end<lines.length&&!lines[end].startsWith(close))end++;
     if(end===lines.length)return false;
-    if(!open[1]&&open[2]==="'"&&/^'@\s*\|\s*(?:&\s*)?(?:\$py|python(?:3(?:\.\d+)?)?(?:\.exe)?)\s+(?:-[BISu]\s+|-X\s+utf8\s+)*-\s*$/i.test(lines[end])){
+    if(!open[1]&&open[2]==="'"&&/^'@\s*\|\s*(?:&\s*)?(?:\$py(?:thon)?|python(?:3(?:\.\d+)?)?(?:\.exe)?|'[^']*[\\/]python(?:3(?:\.\d+)?)?\.exe'|"[^"]*[\\/]python(?:3(?:\.\d+)?)?\.exe")\s+(?:-[BISu]+\s+|-X\s+utf8\s+)*-(?:\s+(?:\$\w+|'[^']*'|"[^"$\x60]*"|"\\?\$\w+(?:[\\/][^"$\x60]*)?"|[-\w.\\/:=]+))*\s*$/i.test(lines[end])){
       python(i+1,end);
     }else if(open[1]&&lines[end].trimEnd()===close){
       // A report converted to bytes is data. Do not elide an executable
