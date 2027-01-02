@@ -192,3 +192,35 @@ test('automatic transfer stays disabled even with an old enabled setting',async(
  assert.ok(!router.protect({session_id:sid,tool_name:'Bash',tool_input:{command:'git status'}}))
  assert.equal(calls,0)
 })
+
+test("separate receipt inputs, report data and reassigned constructors",()=>{
+ const sid="018f0000-0000-7000-8000-000000000003";
+ const f=join(home,"additional-answers.json");
+ write("docs/HANDOFF.md","## 31 декабря 2026 · Первый ручной вход\nЦель\n")
+ write("docs/DECISIONS.md","# Решения\n### Решение · Владелец открывает окно вручную\n")
+ pass(hook("SessionStart",{source:"startup"},sid))
+ pass(run('scripts/vhod.mjs',['--сессия',sid]))
+ const key=readFileSync(join(state,'vhod-'+sid+'.txt'),'utf8').match(/КЛЮЧ ВХОДА:\s*(\S+)/)?.[1]
+ writeFileSync(f,JSON.stringify({ключ:key,стрелка:"Проверить ручной вход и продолжить задачу",передача:"31 декабря 2026 · Первый ручной вход",решение:"Решение · Владелец открывает окно вручную",корень:"AGENTS.md src",заглавие:"Ручная смена",письма:[]}))
+ pass(run('scripts/ekzamen.mjs',['--сессия',sid,'--ответы',f]))
+ const receipt=".protokol/sostoyanie/proverki.json"
+ const read="Get-Content "+receipt
+ const save="Set-Content output.log ok"
+ const inspect=cmd=>pre(cmd,sid)
+ pass(inspect(save+"; "+read))
+ pass(inspect("Set-Location $gl; "+read+"; "+save))
+ pass(inspect(read+"; "+read+" -Raw | "+save))
+ pass(inspect(read+" -Raw | "+save))
+ deny(inspect(save+"; "+read+"; Set-Content "+receipt+" x"))
+ const report=[save,'$report="out.md"; $body=@"',"Evidence "+receipt,'"@',
+   '$payload=[Text.Encoding]::UTF8.GetBytes($body); $stream=[IO.File]::Open($report,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None); try{$stream.Write($payload,0,$payload.Length)}finally{$stream.Dispose()}'].join("\n")
+ pass(inspect(report))
+ deny(inspect(report.replace("out.md",receipt)))
+ deny(inspect(report.replace("Evidence ","$(Remove-Item "+receipt+") ")))
+ deny(inspect(report+"\nRemove-Item $body"))
+ const python=["@'","from pathlib import Path as p","raw=p('"+receipt+"').read_bytes()","'@| & $py -B -I -X utf8 -","node -e 'console.log(1)'"].join("\n")
+ pass(inspect(python))
+ deny(inspect(python.replace("raw=","from os import remove as p\nraw=")))
+ deny(inspect(python.replace("raw=","def p(x): return x\nraw=")))
+ deny(inspect(python.replace("read_bytes()","write_bytes(b'x')")))
+})

@@ -91,54 +91,88 @@ function пишетВДоверие(вход) {
   return !["cat", "type", "ls", "dir", "head", "tail", "get-content", "select-string", "grep", "rg", "wc", "stat"].includes(первое);
 }
 
-// An unrelated write in the same shell call is not a write to the receipt.
-// Remove only an unambiguous, literal input occurrence. Every other reference
-// (including a second use as a destination) still goes through the normal check.
+// An unrelated write is not a write to the receipt. Only discard literal
+// inputs in known read positions. Keep all other mentions for the existing rule.
 function onlyStateInputs(command) {
   if (!/sostoyanie/i.test(command) || /\.protokol-smeny/i.test(command)) return false;
   const literal = /^(['"]?)(?:\.\/)?\.protokol\/sostoyanie\/(?:[\p{L}\d_.-]+\/)*[\p{L}\d_.-]+\1$/iu;
   function inputPath(word) {
     return literal.test(word.replaceAll("\\", "/")) && !/(?:^|[\\/])\.\.?(?:[\\/]|$)/.test(word.replace(/^['"]?\.[\\/]/, ""));
   }
-const lines=command.split(/\r?\n/);
-  const names=new Set();
-  let changed=false,pythonEnd=-1;
+  let changed=false;
+  const lines=command.split(/\r?\n/);
+  function shellPart(part) {
+    const m=/^\s*(?:\$\w+\s*=\s*)?(Get-Content|Copy-Item)\s+((?:-(?:LiteralPath|Path|Raw)\s+)*)('[^']+'|"[^"]+"|[^\s;|<>]+)(.*)$/i.exec(part);
+    if(!m||!inputPath(m[3]))return part;
+    if(/^Get-/i.test(m[1])?!/^\s*(?:-Raw\s*)?$/i.test(m[4]):!/^\s+-Destination\s+\S/i.test(m[4]))return part;
+    changed=true;
+    return m[4];
+  }
+  function shellLine(line) {
+    let quote="",start=0,out="";
+    for(let i=0;i<line.length;i++){
+      const c=line[i];
+      if(c==="\x60"&&quote!=="'"){i++;continue;}
+      if(quote){
+        if(c===quote&&line[i+1]===quote)i++;
+        else if(c===quote)quote="";
+      }else if(c==='"'||c==="'")quote=c;
+      else if(c===";"||c==="|"||c===">"){
+        out+=shellPart(line.slice(start,i))+c;
+        start=i+1;
+      }
+    }
+    return quote?line:out+shellPart(line.slice(start));
+  }
+  function python(start,end) {
+    // Constructor bindings are local to this one literal block. After an
+    // import, assignment or an unknown use, do not assume an old binding.
+    const names=new Set();
+    let module=false;
+    for(let j=start;j<end;j++){
+      const s=lines[j];
+      if(/^import\s+(?:\w+(?:\s+as\s+\w+)?\s*,\s*)*pathlib(?:\s*,\s*\w+(?:\s+as\s+\w+)?)*\s*$/.test(s)){
+        names.clear();module=true;continue;
+      }
+      const direct=/^from\s+pathlib\s+import\s+Path(?:\s+as\s+([A-Za-z_]\w*))?\s*$/.exec(s);
+      if(direct){names.add(direct[1]||"Path");continue;}
+      const alias=/^([A-Za-z_]\w*)\s*=\s*pathlib\.Path\s*$/.exec(s);
+      if(alias&&module){names.add(alias[1]);continue;}
+      const read=/^\s*(\w+)\s*=\s*(json\.loads\(\s*)?(pathlib\.Path|[A-Za-z_]\w*)\(\s*('[^']+'|"[^"]+")\s*\)\.read_(?:bytes\(\)|text\(\s*(?:(?:encoding\s*=\s*)?['"]utf-?8(?:-sig)?['"])?\s*\))\s*(\)?)\s*$/.exec(s);
+      if(read&&!!read[2]===!!read[5]&&(read[3]==="pathlib.Path"?module:names.has(read[3]))&&inputPath(read[4])){
+        names.delete(read[1]);
+        if(read[1]==="pathlib")module=false;
+        lines[j]="";changed=true;
+        continue;
+      }
+      if(/\b(?:import|exec|eval|globals|locals|setattr|pathlib)\b/.test(s)){names.clear();module=false;continue;}
+      const other=s.replace(/\b[A-Za-z_]\w*\.home\(\)/g,"");
+      for(const token of other.match(/[A-Za-z_]\w*/g)||[])names.delete(token);
+    }
+  }
   for(let i=0;i<lines.length;i++){
     const line=lines[i];
-    if(i===pythonEnd)continue;
-    if(i>pythonEnd && /^\s*@'\s*$/.test(line)){
-      let end=i+1;
-      while(end<lines.length&&!lines[end].startsWith("'@"))end++;
-      if(end===lines.length)return false;
-      if(/^'@\s*\|\s*(?:&\s*)?(?:\$py|python(?:3(?:\.\d+)?)?(?:\.exe)?)\s+(?:-[BISu]\s+|-X\s+utf8\s+)*-\s*$/i.test(lines[end])){
-        pythonEnd=end;
-        names.clear();
-      }else i=end;
-      continue;
-    }
-    if(i<pythonEnd){
-      const alias=/^([A-Za-z_]\w*)\s*=\s*pathlib\.Path\s*$/.exec(line);
-      const direct=/^from\s+pathlib\s+import\s+Path(?:\s+as\s+([A-Za-z_]\w*))?\s*$/.exec(line);
-      if(alias)names.add(alias[1]);
-      else if(direct)names.add(direct[1]||"Path");
-      else{
-        const rebound=/^\s*(?:(?:def|class|for|import)\s+)?([A-Za-z_]\w*)\s*(?:[=(:]|$)/.exec(line);
-        if(rebound)names.delete(rebound[1]);
+    const open=/(?:^|;)\s*(?:\$(\w+)\s*=\s*)?@(['"])\s*$/.exec(line);
+    if(!open){lines[i]=shellLine(line);continue;}
+    const close=open[2]+"@";
+    let end=i+1;
+    while(end<lines.length&&!lines[end].startsWith(close))end++;
+    if(end===lines.length)return false;
+    if(!open[1]&&open[2]==="'"&&/^'@\s*\|\s*(?:&\s*)?(?:\$py|python(?:3(?:\.\d+)?)?(?:\.exe)?)\s+(?:-[BISu]\s+|-X\s+utf8\s+)*-\s*$/i.test(lines[end])){
+      python(i+1,end);
+    }else if(open[1]&&lines[end].trimEnd()===close){
+      // A report converted to bytes is data. Do not elide an executable
+      // subexpression or a string reused as a path or command.
+      const body=lines.slice(i+1,end).join("\n");
+      const name=open[1];
+      const bytes=new RegExp("\\[(?:System\\.)?Text\\.Encoding\\]::UTF8\\.GetBytes\\(\\s*\\$"+name+"\\s*\\)","ig");
+      const use=new RegExp("\\$(?:\\{"+name+"\\}|"+name+"\\b)","i");
+      const tail=lines.slice(end+1).join("\n");
+      if(!body.includes("$(")&&bytes.test(tail)&&!use.test(tail.replace(bytes,""))){
+        lines.fill("",i+1,end);changed=true;
       }
-      const read=/^\s*\w+\s*=\s*(json\.loads\(\s*)?(pathlib\.Path|[A-Za-z_]\w*)\(\s*('[^']+'|"[^"]+")\s*\)\.read_(?:bytes\(\)|text\(\s*(?:(?:encoding\s*=\s*)?['"]utf-?8(?:-sig)?['"])?\s*\))\s*(\)?)\s*$/.exec(line);
-      if(read&&!!read[1]===!!read[4]&&(read[2]==="pathlib.Path"||names.has(read[2]))&&inputPath(read[3])){
-        lines[i]="";changed=true;
-      }
-      continue;
     }
-    // A PowerShell read at the beginning of a statement. Never consume a
-    // redirection, pipeline, additional path, or a destination argument.
-    lines[i]=line.replace(/^(\s*(?:\$\w+\s*=\s*)?(?:Get-Content(?:\s+-Raw)?(?:\s+-(?:LiteralPath|Path))?|Copy-Item(?:\s+-(?:LiteralPath|Path))?)\s+)('[^']+'|"[^"]+"|[^\s;|<>]+)(?=\s*(?:$|[;|>]|-Destination\s+))/i,
-      (all,verb,path)=>{
-        if(!inputPath(path))return all;
-        changed=true;
-        return verb+"input";
-      });
+    i=end;
   }
   return changed&&!/sostoyanie|\.protokol/i.test(lines.join("\n"));
 }
