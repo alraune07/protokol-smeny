@@ -240,7 +240,17 @@ export function reports(commit,author,dir=join(home,'.config/protokol-smeny/revi
     }
     if(role==="challenge"){challenge=raw;judgment=verdict;}
   }
-  // Supplemental evidence is reported independently of the release decision.
+// Absence of optional material is not a veto. If a reviewer actually
+  // attests to a file, the signed content must match the submitted proof.
+  if(typeof challenge==="string"){
+    const claims=challenge.split(/\r?\n/).map(s=>s.trim());
+    if(claims.some(s=>/^WORLD REVIEW\b/.test(s)))
+      ensure(typeof verifyWorld==="function"&&verifyWorld({commit:original,author,dir,challenge,project,judgment})===true,
+        "Приложение не совпало с заключением");
+    if(claims.some(s=>/^MUTATION REVIEW\b/.test(s)))
+      ensure(typeof verifyMutations==="function"&&verifyMutations({commit:original,dir,challenge,root,judgment})===true,
+        "Журнал не совпал с заключением");
+  }
   if(corrected){
     ensure(allowed.size>0 && checks.size<=1,"Нужен исходный FIX и согласованная проверка");
     if(local)checkInventoryCorrection(dir,original,commit,allowed,candidate,checks);
