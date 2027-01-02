@@ -507,6 +507,11 @@ function submitReview(db,input,line,root,client,scope,role) {
     .run(line,scope.id,call,session,client,role,scope.version,digest,Date.now(),"unknown").changes;
   if(count!==1)return deny("Повтор той же ревизии удержан. Сверь исход первого вызова.");
   db.prepare("INSERT INTO review_operations VALUES(?,?,?,?,?)").run(line,scope.id,role,logical,call);
+  // The host can address a worker by its task name even before its UUID is known.
+  for(const name of [input.tool_input?.task_name,input.tool_input?.name]){
+    if(typeof name==="string"&&name.trim())
+      db.prepare("INSERT OR IGNORE INTO reviewer_targets VALUES(?,?)").run(session,hashEvent(name.split("/").at(-1)));
+  }
   return null;
 }
 
@@ -633,7 +638,35 @@ export function reviewStatus(line){
 }
 
 // Keep the hook synchronous. Unrelated tools perform no Git or SQLite I/O.
+// Read-only connector responses bind a native pull request to its actual
+// destination. Do not treat prose or a command result as a GitHub response.
+export function observeGithubPull(input){
+ if(input.hook_event_name!=="PostToolUse"||!/^mcp__codex_apps__github__?fetch_pr$/.test(input.tool_name??"")||
+    !idOK(input.session_id)||nested(input))return;
+ const t=input.tool_input??{},r=input.tool_response;
+ const repo=t.repo_full_name??t.repository_full_name,n=t.pr_number;
+ if(typeof repo!=="string"||!/^[a-z0-9-]+\/[a-z0-9_.-]+$/i.test(repo)||!Number.isSafeInteger(n)||n<1)return;
+ const p=(r?.structuredContent??r?.structured_content)?.pull_request;
+ const valid=p&&p.number===n&&p.url==="https://github.com/"+repo+"/pull/"+n&&
+   p.state==="open"&&p.merged===false&&p.draft===false&&typeof p.base==="string"&&
+   /^[a-f0-9]{40}$/.test(p.head_sha)&&/^[a-f0-9]{40}$/.test(p.base_sha)&&
+   ![input,input.metadata,r,r.metadata].some(x=>x&&(x.error||x.isError||x.is_error||x.cancelled||x.canceled||x.interrupted||x.is_replay));
+ try{transaction(db=>{
+  db.exec("CREATE TABLE IF NOT EXISTS github_pull_seen(owner TEXT,repo TEXT,pr INTEGER,head TEXT,branch TEXT,base TEXT,seen INTEGER,PRIMARY KEY(owner,repo,pr))");
+  db.prepare("DELETE FROM github_pull_seen WHERE owner=? AND repo=? AND pr=?").run(input.session_id,repo,n);
+  if(valid)db.prepare("INSERT INTO github_pull_seen VALUES(?,?,?,?,?,?,?)")
+    .run(input.session_id,repo,n,p.head_sha,p.base,p.base_sha,Date.now());
+ });}catch{/* No observation is a reason to use the live API. */}
+}
+export function lastGithubPull(owner,repo,n){
+ try{return transaction(db=>{
+   const row=db.prepare("SELECT head,branch,base,seen FROM github_pull_seen WHERE owner=? AND repo=? AND pr=?").get(owner,repo,n);
+   if(row&&Date.now()>=row.seen&&Date.now()-row.seen<60000)return row;
+ });}catch{return undefined;}
+}
+
 export function budgetHook(input,adapter,notice) {
+  observeGithubPull(input);
   if(protectsRegistry(input))return deny("Реестр пакетов изменяют только штатные команды открытия, итога и закрытия.");
   const kind=actionName(input);
   const event=input.hook_event_name;

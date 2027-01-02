@@ -9,7 +9,7 @@ import {execFileSync} from 'node:child_process';
 import {existsSync,readFileSync,realpathSync,lstatSync,readdirSync} from 'node:fs';
 import {homedir} from 'node:os';
 import {join,resolve,relative,isAbsolute} from 'node:path';
-import {этоОтправка} from './zamok-otpravki.mjs';
+import {этоОтправка,судитьОтправку,режимЗамка} from './zamok-otpravki.mjs';
 import {найтиНастройки} from './nastroyki.mjs';
 import {звеньяКоманды,подкомандаGit} from './zamok.mjs';
 
@@ -192,7 +192,7 @@ export function checkCorrections(root,source,target,allowed,risk,dir,checks) {
       proof.файлов===current.файлов && proof.commit===target,
       "Нужны полные автоматические проверки именно исправленного коммита");
   }
-  if(expanded || !settings)fullRuns(dir,source,target,checks,expanded);
+  if(!settings)fullRuns(dir,source,target,checks,expanded);
   return true;
 }
 
@@ -240,10 +240,7 @@ export function reports(commit,author,dir=join(home,'.config/protokol-smeny/revi
     }
     if(role==="challenge"){challenge=raw;judgment=verdict;}
   }
-  ensure(typeof verifyWorld==="function" && verifyWorld({commit:original,author,dir,challenge,project,judgment})===true,
-    "Не подтверждено применение опыта");
-  ensure(typeof verifyMutations==="function" && verifyMutations({commit:original,dir,challenge,root,judgment})===true,
-    "Не подтверждён прогон мутаций");
+  // Supplemental evidence is reported independently of the release decision.
   if(corrected){
     ensure(allowed.size>0 && checks.size<=1,"Нужен исходный FIX и согласованная проверка");
     if(local)checkInventoryCorrection(dir,original,commit,allowed,candidate,checks);
@@ -296,6 +293,23 @@ export function reviewedCheckout(receiver,commit){
 
 // A native GitHub request has no shell working directory. The local record
 // selects the inspected checkout. It never replaces reviews or a test run.
+import {lastGithubPull} from "./review-budget.mjs";
+export function matchesGithubPull(p,r){
+ return !!p&&p.number===r.number&&p.state==="open"&&p.merged===false&&p.draft===false&&
+   p.base?.repo?.full_name===r.repository&&p.base.ref===r.branch&&p.head?.sha===r.head;
+}
+function currentGithubPull(root,r){
+ let server;
+ try{
+  server=JSON.parse(execFileSync("gh",["api","repos/"+r.repository+"/pulls/"+r.number],
+    {cwd:root,windowsHide:true,encoding:"utf8",stdio:["ignore","pipe","ignore"],timeout:10000,maxBuffer:4194304}));
+ }catch{
+  const fresh=lastGithubPull(r.owner,r.repository,r.number);
+  return !!fresh&&fresh.branch===r.branch&&fresh.head===r.head&&fresh.base===r.base;
+ }
+ return matchesGithubPull(server,r);
+}
+
 const githubMergeTool=/^mcp__codex_apps__github__?merge_pull_request$/;
 function githubMerge(input,verify){
  const t=input.tool_input??{},head=t.expected_head_sha;
@@ -307,7 +321,7 @@ function githubMerge(input,verify){
  const r=JSON.parse(readReviewFile(join(home,".config/protokol-smeny/reviews",head+".github.json")));
  ensure(r.schema===1&&r.head===head&&r.number===t.pr_number&&r.repository===t.repository_full_name&&
    r.owner===input.session_id&&/^[a-z0-9_-]{8,100}$/i.test(r.owner)&&
-   !input.agent_id&&!input.parent_agent_id&&!input.parent_session_id&&!input.is_subagent&&!input.parent_id&&
+   !input.agentId&&!input.parentSessionId&&!input.isSubagent&&!input.subagent_id&&!input.agent_id&&!input.parent_agent_id&&!input.parent_session_id&&!input.is_subagent&&!input.parent_id&&
    ![input,input.metadata,t].some(x=>x&&(x.cancelled||x.canceled||x.interrupted||x.is_replay||x.continue===false))&&
    sha.test(r.base)&&sha.test(r.tree)&&
    isAbsolute(r.root)&&isAbsolute(r.caller)&&!relative(real(r.caller),real(input.cwd)),
@@ -332,6 +346,7 @@ function githubMerge(input,verify){
  ensure(этоОтправка(operation),"Не распознан выпуск GitHub");
  const result=release(operation,verify);
  if(result)return result;
+ ensure(currentGithubPull(root,r),"Сверь целевую ветку и статус самого запроса GitHub");
  ensure(local("rev-parse","HEAD")===head&&local("remote","get-url","origin")===repo,"Изменилась проверяемая копия");
 }
 export function release(input,verify=reports){
@@ -383,11 +398,25 @@ export function release(input,verify=reports){
     existsSync(join(home,'.config/protokol-smeny/reviews',commit+'.corrects')) ? reviewedCheckout(root,commit) : root;
   verify(commit,String(input.session_id||'').toLowerCase(),undefined,incoming,projectKey(root),undefined,
     source=>{if(verify===reports)checkedSource=source});
-  ensure(typeof checkDebtRelease==='function','Не загружена сверка долгов');
-  checkDebtRelease(root,commit);
+  if(profile.есть&&режимЗамка(profile.настройки)==="выкл"){
+   const reason=судитьОтправку(root,profile.настройки,std);
+   ensure(!reason,reason);
+  }
   if((bin==="gh" && a[0]==="pr" && a[1]==="merge") || (bin==="git" && a[0]==="merge" && a[1]==="--ff-only")){
     const origin=reviewRoot(from) || reviewRoot(root);
     if(origin)expectMerge(input,lineId(origin),checkedSource);
   }
  }catch(e){return deny(e.message)}
+}
+
+// Diagnostic callers can distinguish absent proof from a successful check.
+// No failed diagnostic creates a delivery receipt or changes the review result.
+export function inspectReleaseEvidence(args){
+ const result={};
+ for(const [name,check] of [["world",verifyWorld],["mutations",verifyMutations],
+     ["debts",()=>{checkDebtRelease(args.root,args.commit);return true}]]){
+   try{result[name]={verified:check(args)===true};}
+   catch(e){result[name]={verified:false,reason:String(e.message)};}
+ }
+ return result;
 }

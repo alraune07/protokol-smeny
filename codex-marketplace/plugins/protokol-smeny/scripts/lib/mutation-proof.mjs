@@ -62,7 +62,7 @@ export function verifyMutations({commit,challenge,dir,root,judgment="PASS"}){
       if(x.state==="killed"){
         check(x.exit===1&&Number.isSafeInteger(x.failed)&&x.failed>0&&words(x.assertion)&&x.log!==baseline.log&&x.log!==repeat.log&&
           x.output.split(/\r?\n/).includes(x.assertion)&&/^not ok \d+ - \S/.test(x.assertion)&&
-          x.output.split(/\r?\n/).includes("code: ERR_ASSERTION")&&
+          x.output.split(/\r?\n/).some(line=>/^\s*code:\s+(?:ERR_ASSERTION|'ERR_ASSERTION'|"ERR_ASSERTION")\s*$/.test(line))&&
           !/\b(?:SyntaxError|ReferenceError|ERR_MODULE_NOT_FOUND|TimeoutError)\b/.test(x.output),"нужен отказ конкретной проверки");
         caught++;
       }else check(x.state==="survived"&&x.exit===0&&x.failed===0&&x.passed===baseline.passed&&words(x.reason)&&words(x.followup),"неисполненный тест или неразобранная поломка");

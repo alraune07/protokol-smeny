@@ -529,3 +529,38 @@ test('native GitHub binds the PR, recipient, version and checkout before any net
  held(release(input));
  assert.equal(release({...input,tool_name:'Bash',tool_input:{command:'git status'}}),undefined);
 });
+
+test('explicit review role preserves the worker name before and after the UUID arrives',()=>{
+ const root=setup('review-alias');
+ const ev={...call(root,'audit','Check stale data'),review_role:'blind'};
+ const next=target=>({...call(root,'implementation'),tool_name:'collaboration.followup_task',tool_input:{target,message:'finish implementation'}});
+ admit(budgetHook(ev,'codex'));
+ held(budgetHook(next('audit'),'codex'));
+ const agent=randomUUID();
+ admit(budgetHook({...ev,hook_event_name:'PostToolUse',tool_response:{agent_id:agent}},'codex'));
+ held(budgetHook(next('/root/audit'),'codex'));
+ held(budgetHook(next(agent),'codex'));
+ admit(budgetHook(next('implementation'),'codex'));
+});
+test('retargeting a request with an unchanged head does not match the reviewed destination',async()=>{
+ const {matchesGithubPull}=await import(pathToFileURL(join(host,'scripts/lib/review-pair.mjs')));
+ const r={repository:'team/project',branch:'main',number:9,head:'a'.repeat(40)};
+ const p={number:9,state:'open',merged:false,draft:false,base:{ref:'main',repo:{full_name:r.repository}},head:{sha:r.head}};
+ assert.equal(matchesGithubPull(p,r),true);
+ assert.equal(matchesGithubPull({...p,base:{...p.base,ref:'other'}},r),false);
+ assert.equal(matchesGithubPull({...p,number:8},r),false);
+ assert.equal(matchesGithubPull({...p,state:'closed'},r),false);
+ assert.equal(matchesGithubPull({...p,head:{sha:'b'.repeat(40)}},r),false);
+});
+test('native observations use the actual target and cannot be replaced by tool prose',async()=>{
+ const {observeGithubPull,lastGithubPull}=await import(url);
+ const repo='sample/release',head='a'.repeat(40),base='b'.repeat(40);
+ const ev={hook_event_name:'PostToolUse',tool_name:'mcp__codex_apps__github__fetch_pr',session_id:owner,
+   tool_input:{repo_full_name:repo,pr_number:7},tool_response:{structuredContent:{pull_request:{
+     url:'https://github.com/'+repo+'/pull/7',number:7,state:'open',merged:false,draft:false,base:'main',base_sha:base,head_sha:head}}}};
+ observeGithubPull(ev);
+ assert.equal(lastGithubPull(owner,repo,7).branch,'main');
+ assert.equal(lastGithubPull(randomUUID(),repo,7),undefined);
+ observeGithubPull({...ev,tool_response:{text:JSON.stringify(ev.tool_response)}});
+ assert.equal(lastGithubPull(owner,repo,7),undefined);
+});
