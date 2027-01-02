@@ -91,6 +91,58 @@ function пишетВДоверие(вход) {
   return !["cat", "type", "ls", "dir", "head", "tail", "get-content", "select-string", "grep", "rg", "wc", "stat"].includes(первое);
 }
 
+// An unrelated write in the same shell call is not a write to the receipt.
+// Remove only an unambiguous, literal input occurrence. Every other reference
+// (including a second use as a destination) still goes through the normal check.
+function onlyStateInputs(command) {
+  if (!/sostoyanie/i.test(command) || /\.protokol-smeny/i.test(command)) return false;
+  const literal = /^(['"]?)(?:\.\/)?\.protokol\/sostoyanie\/(?:[\p{L}\d_.-]+\/)*[\p{L}\d_.-]+\1$/iu;
+  function inputPath(word) {
+    return literal.test(word.replaceAll("\\", "/")) && !/(?:^|[\\/])\.\.?(?:[\\/]|$)/.test(word.replace(/^['"]?\.[\\/]/, ""));
+  }
+const lines=command.split(/\r?\n/);
+  const names=new Set();
+  let changed=false,pythonEnd=-1;
+  for(let i=0;i<lines.length;i++){
+    const line=lines[i];
+    if(i===pythonEnd)continue;
+    if(i>pythonEnd && /^\s*@'\s*$/.test(line)){
+      let end=i+1;
+      while(end<lines.length&&!lines[end].startsWith("'@"))end++;
+      if(end===lines.length)return false;
+      if(/^'@\s*\|\s*(?:&\s*)?(?:\$py|python(?:3(?:\.\d+)?)?(?:\.exe)?)\s+(?:-[BISu]\s+|-X\s+utf8\s+)*-\s*$/i.test(lines[end])){
+        pythonEnd=end;
+        names.clear();
+      }else i=end;
+      continue;
+    }
+    if(i<pythonEnd){
+      const alias=/^([A-Za-z_]\w*)\s*=\s*pathlib\.Path\s*$/.exec(line);
+      const direct=/^from\s+pathlib\s+import\s+Path(?:\s+as\s+([A-Za-z_]\w*))?\s*$/.exec(line);
+      if(alias)names.add(alias[1]);
+      else if(direct)names.add(direct[1]||"Path");
+      else{
+        const rebound=/^\s*(?:(?:def|class|for|import)\s+)?([A-Za-z_]\w*)\s*(?:[=(:]|$)/.exec(line);
+        if(rebound)names.delete(rebound[1]);
+      }
+      const read=/^\s*\w+\s*=\s*(json\.loads\(\s*)?(pathlib\.Path|[A-Za-z_]\w*)\(\s*('[^']+'|"[^"]+")\s*\)\.read_(?:bytes\(\)|text\(\s*(?:(?:encoding\s*=\s*)?['"]utf-?8(?:-sig)?['"])?\s*\))\s*(\)?)\s*$/.exec(line);
+      if(read&&!!read[1]===!!read[4]&&(read[2]==="pathlib.Path"||names.has(read[2]))&&inputPath(read[3])){
+        lines[i]="";changed=true;
+      }
+      continue;
+    }
+    // A PowerShell read at the beginning of a statement. Never consume a
+    // redirection, pipeline, additional path, or a destination argument.
+    lines[i]=line.replace(/^(\s*(?:\$\w+\s*=\s*)?(?:Get-Content(?:\s+-Raw)?(?:\s+-(?:LiteralPath|Path))?|Copy-Item(?:\s+-(?:LiteralPath|Path))?)\s+)('[^']+'|"[^"]+"|[^\s;|<>]+)(?=\s*(?:$|[;|>]|-Destination\s+))/i,
+      (all,verb,path)=>{
+        if(!inputPath(path))return all;
+        changed=true;
+        return verb+"input";
+      });
+  }
+  return changed&&!/sostoyanie|\.protokol/i.test(lines.join("\n"));
+}
+
 /**
  * Пишет ли действие в папку состояния протокола. Правка файла — по пути; команда — по упоминанию папки вместе с
  * пишущим признаком (перенаправление, копирование, запись). Нарочная маскировка команды — предел до песочницы ОС (Р-224).
@@ -112,6 +164,7 @@ function пишетВСостояние(вход, корень, н) {
       return полный === состояние || полный.startsWith(состояние + "/") || /\/\.protokol-smeny(\/|$)/.test(полный);
     });
   const к = String(вход?.tool_input?.command || "");
+  if (onlyStateInputs(к)) return false;
   if (/sostoyanie|\.protokol-smeny/i.test(к)) return true;
   /* команда о файле настроек — не про папку состояния: ею занимается пишетВНастройки (своё сообщение владельцу) */
   if (/nastroyki\.json/i.test(к)) return false;

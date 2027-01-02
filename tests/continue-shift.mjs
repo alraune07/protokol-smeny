@@ -60,6 +60,27 @@ test("complete exam, working session, monitored threshold, local handoff and ind
  pass(hook("Stop",{last_assistant_message:msg+"?"}))
  pass(pre("node --test test.mjs"))
  pass(pre("Get-Content .protokol/sostoyanie/snapshot.json"))
+ const evidence='.protokol/sostoyanie/proverki.json'
+ const pyReceipt=["Copy-Item proof.json outputs/proof.json; Set-Location $gl","@'",
+  "import subprocess as sp,pathlib,json","p=pathlib.Path",
+  "proof=json.loads(p('"+evidence+"').read_text('utf8'))",
+  "out=p('reports/result.txt')","with out.open('x') as f:f.write('ok')","'@| & $py -B -I -X utf8 -","node --input-type=module -e 'console.log(process.version)'"].join("\n")
+ pass(pre(pyReceipt.split("\nnode --input-type")[0]))
+ pass(pre(pyReceipt))
+ pass(pre(pyReceipt.replace("p=pathlib.Path","from pathlib import Path as receiptPath").replace("loads(p(","loads(receiptPath(")))
+ pass(pre(pyReceipt.replace("proof=json.loads(p('"+evidence+"').read_text('utf8'))","raw=p('"+evidence+"').read_bytes()")))
+ deny(pre(pyReceipt.replace("p=pathlib.Path","p=pathlib.Path\np=unknown")))
+ deny(pre("Get-Content "+evidence+"; Remove-Item .protokol/sostoyanie/old.json"))
+ pass(pre("Get-Content -Raw -LiteralPath '"+evidence+"' | Set-Content 'result.txt'"))
+ pass(pre("Get-Content "+evidence+"; Set-Content output.log ok"))
+ pass(pre("Copy-Item -LiteralPath '"+evidence+"' -Destination 'outside.json'"))
+ deny(pre("Get-Content "+evidence+"; Set-Content "+evidence+" x"))
+ deny(pre("Copy-Item source.json -Destination '"+evidence+"'"))
+ deny(pre(pyReceipt.replace("out=p('reports/result.txt')","out=p('"+evidence+"')")))
+ deny(pre(pyReceipt.replace(".read_text('utf8')",".write_text('x')")))
+ deny(pre(pyReceipt.replace("p=pathlib.Path","p=other_function")))
+ deny(pre("Get-Content "+evidence+" | Set-Content .protokol/sostoyanie/other.json"))
+ deny(pre("Set-Content .protokol/sostoyanie/proverki.json 'Get-Content ordinary.txt'"))
  pass(hook("PreToolUse",{tool_name:"Write",tool_input:{file_path:join(root,"docs/DECISIONS.md")}}))
  write("src/a.js","const state=1")
  const small={памятьCodex:{занято:200,окно:1000000,порог:900000}}
