@@ -294,7 +294,50 @@ export function reviewedCheckout(receiver,commit){
   return selected[0];
 }
 
+// A native GitHub request has no shell working directory. The local record
+// selects the inspected checkout. It never replaces reviews or a test run.
+const githubMergeTool=/^mcp__codex_apps__github__?merge_pull_request$/;
+function githubMerge(input,verify){
+ const t=input.tool_input??{},head=t.expected_head_sha;
+ ensure(input.hook_event_name==="PreToolUse"&&typeof head==="string"&&sha.test(head)&&
+   Number.isSafeInteger(t.pr_number)&&t.pr_number>0&&t.merge_method==="merge"&&
+   typeof t.repository_full_name==="string"&&/^[A-Za-z0-9-]+\/[A-Za-z0-9_.-]+$/.test(t.repository_full_name)&&
+   Object.keys(t).every(k=>["repository_full_name","pr_number","expected_head_sha","merge_method","commit_message","commit_title"].includes(k)),
+   "Сверь репозиторий, номер и полную версию запроса GitHub");
+ const r=JSON.parse(readReviewFile(join(home,".config/protokol-smeny/reviews",head+".github.json")));
+ ensure(r.schema===1&&r.head===head&&r.number===t.pr_number&&r.repository===t.repository_full_name&&
+   r.owner===input.session_id&&/^[a-z0-9_-]{8,100}$/i.test(r.owner)&&
+   !input.agent_id&&!input.parent_agent_id&&!input.parent_session_id&&!input.is_subagent&&!input.parent_id&&
+   ![input,input.metadata,t].some(x=>x&&(x.cancelled||x.canceled||x.interrupted||x.is_replay||x.continue===false))&&
+   sha.test(r.base)&&sha.test(r.tree)&&
+   isAbsolute(r.root)&&isAbsolute(r.caller)&&!relative(real(r.caller),real(input.cwd)),
+   "Не совпали запрос GitHub, исполнитель или принятая версия");
+ const root=real(r.root),repo="https://github.com/"+t.repository_full_name+".git";
+ const local=(...a)=>git(root,"--no-replace-objects",...a);
+ ensure(!relative(root,r.root)&&!relative(root,real(local("rev-parse","--show-toplevel")))&&
+   enrolled(root)&&local("remote","get-url","--all","origin")===repo&&local("rev-parse","HEAD")===head&&
+   !local("status","--porcelain","--untracked-files=normal","--ignore-submodules=none")&&
+   local("ls-files","-v","-z").split("\0").every(v=>!v||v.startsWith("H ")),"Сверь чистую копию GitHub и origin");
+ const profile=найтиНастройки(root);
+ ensure(profile.есть&&!profile.ошибка&&r.branch===profile.настройки.основная_ветка,
+   "Не совпала целевая ветка проекта");
+ const baseRef="refs/heads/"+r.branch,prRef="refs/pull/"+t.pr_number+"/head";
+ const refs=local("ls-remote","--refs","origin",baseRef,prRef).split(/\r?\n/);
+ ensure(refs.length===2&&refs.includes(r.base+"\t"+baseRef)&&refs.includes(head+"\t"+prRef)&&
+   local("merge-tree","--write-tree",r.base,head)===r.tree,"Изменились ветка, состав или версия на GitHub");
+ const command="gh pr merge "+t.pr_number+" --match-head-commit "+head+" --merge";
+ // Pass the equivalent operation only to the policy evaluators. Never run gh here.
+ const operation={...input,tool_name:"PowerShell",tool_input:{command,workdir:root}};
+ ensure(!!настройкиСудьи(root)&&packageRisk(root,head)>0,"Нет профиля проверенной поставки");
+ ensure(этоОтправка(operation),"Не распознан выпуск GitHub");
+ const result=release(operation,verify);
+ if(result)return result;
+ ensure(local("rev-parse","HEAD")===head&&local("remote","get-url","origin")===repo,"Изменилась проверяемая копия");
+}
 export function release(input,verify=reports){
+ if(githubMergeTool.test(input.tool_name??"")&&input.cwd&&(enrolled(input.cwd)||reviewRoot(input.cwd))){
+  try{return githubMerge(input,verify)}catch(e){return deny(e.message)}
+ }
  const t=input.tool_input||{},command=String(t.command??t.cmd??''),tool=input.tool_name||'';
  if(!/(?:push|merge)/i.test(command+' '+tool))return;
  const std={...input,tool_input:{...t,command}},parts=звеньяКоманды(command);

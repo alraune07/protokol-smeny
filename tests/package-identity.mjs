@@ -488,3 +488,44 @@ test('fast forward validates the incoming tree and keeps receiver policy separat
  git(root,'update-ref','refs/remotes/origin/release',sha);
  assert.throws(()=>reviewedCheckout(root,sha));
 });
+
+test('ordinary follow-up reaches its worker without admitting reviewer replays',()=>{
+ const root=setup('follow-up');
+ const worker=call(root,'implementation');
+ const next=(target,fields={})=>({...call(root,'implementation'),tool_name:'collaboration.followup_task',
+   tool_input:{target,message:'finish implementation'},...fields});
+ admit(budgetHook(worker,'codex'));
+ admit(budgetHook(next('implementation'),'codex'));
+ admit(budgetHook(next('/root/implementation'),'codex'));
+ const review=call(root,'blind','separate review of stale validation');
+ admit(budgetHook(review,'codex'));
+ const agent=randomUUID();
+ admit(budgetHook({...review,hook_event_name:'PostToolUse',tool_response:{agent_id:agent}},'codex'));
+ held(budgetHook(next('implementation',{tool_use_id:review.tool_use_id}),'codex'));
+ held(budgetHook(next('implementation',{review_role:'blind'}),'codex'));
+ held(budgetHook(next('/root/blind'),'codex'));
+ held(budgetHook(next(agent),'codex'));
+ held(budgetHook(next('implementation',{cancelled:true}),'codex'));
+ admit(budgetHook(next('implementation'),'codex'));
+ assert.equal(reviewStatus(lineId(root)).reviews.length,1);
+});
+
+test('native GitHub binds the PR, recipient, version and checkout before any network call',async()=>{
+ const {release}=await import(pathToFileURL(join(host,'scripts/lib/review-pair.mjs')));
+ const root=setup('github-scope');
+ put(join(root,'.protokol/nastroyki.json'),{проект:'sample',основная_ветка:'main'});
+ const head=git(root,'rev-parse','HEAD');
+ const t={repository_full_name:'sample/example',pr_number:2,expected_head_sha:head,merge_method:'merge'};
+ const input={tool_name:'mcp__codex_apps__github__merge_pull_request',tool_input:t,hook_event_name:'PreToolUse',
+   session_id:owner,cwd:root};
+ const vault=join(home,'.config/protokol-smeny/reviews');
+ mkdirSync(vault,{recursive:true});
+ put(join(vault,head+'.github.json'),{schema:1,head,number:2,repository:t.repository_full_name,
+   owner,base:git(root,'rev-parse','main'),tree:git(root,'rev-parse','HEAD^{tree}'),root,caller:root,branch:'main'});
+ for(const diff of [{pr_number:9},{expected_head_sha:null},{repository_full_name:'wrong/repo'},{merge_method:'rebase'},{cmd:'other'}])
+   held(release({...input,tool_input:{...t,...diff}}));
+ for(const diff of [{session_id:randomUUID()},{cancelled:true},{agent_id:randomUUID()}])held(release({...input,...diff}));
+ git(root,'remote','add','origin','https://github.com/wrong/repo.git');
+ held(release(input));
+ assert.equal(release({...input,tool_name:'Bash',tool_input:{command:'git status'}}),undefined);
+});

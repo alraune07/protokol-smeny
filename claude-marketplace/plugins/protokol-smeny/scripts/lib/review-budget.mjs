@@ -386,6 +386,7 @@ function previousScopes(db,line,scope){
 }
 
 function prepareAudit(db) {
+  db.exec("CREATE TABLE IF NOT EXISTS reviewer_targets(owner TEXT,target TEXT,PRIMARY KEY(owner,target))");
   db.exec("CREATE TABLE IF NOT EXISTS review_merge_calls(line TEXT,call TEXT,digest TEXT NOT NULL,PRIMARY KEY(line,call))");
   db.exec("CREATE TABLE IF NOT EXISTS review_operations(line TEXT,scope TEXT,role TEXT,logical TEXT,dispatch TEXT,PRIMARY KEY(line,scope,role,logical))");
   db.exec("CREATE TABLE IF NOT EXISTS review_merges(line TEXT,call TEXT,session TEXT,scope TEXT,completed INTEGER,PRIMARY KEY(line,call))");
@@ -401,6 +402,20 @@ function declaredRole(input){
   if(!found.size)return null;
   const [role]=found;
   return found.size===1&&roles.includes(role)?role:"conflict";
+}
+function ordinaryFollowup(input){
+  const p=input.tool_input??{},target=p.target;
+  if(typeof target!=="string"||!target.trim()||declaredRole(input)||nested(input)||
+     !idOK(input.tool_use_id)||!idOK(input.session_id)||replayedReview(input)||
+     [input,input.metadata,p,p.metadata].some(x=>x&&(x.cancelled||x.canceled||x.interrupted||x.is_replay||x.continue===false)))return false;
+  const name=target.split("/").at(-1);
+  if(reviewRole({task_name:name}))return false;
+  if(!existsSync(join(homedir(),".config","protokol-smeny","review-budget.sqlite")))return true;
+  return transaction(db=>{
+    prepareAudit(db);
+    return !db.prepare("SELECT 1 FROM reviewer_targets WHERE owner=? AND target IN (?,?)")
+      .get(input.session_id,hashEvent(target),hashEvent(name));
+  });
 }
 function replayedReview(input){
   if(input.hook_event_name!=="PreToolUse"||!idOK(input.tool_use_id))return false;
@@ -522,8 +537,9 @@ export function reviewEvent(input,line,root,adapter) {
            x.review_role!=null&&x.review_role!==role||x.target_line!=null&&x.target_line!==line||
            x.version!=null&&x.version!==row.version)return;
       }
-      db.prepare("UPDATE package_reviews SET phase='sent' WHERE line=? AND dispatch=? AND phase='unknown'")
-        .run(line,input.tool_use_id);
+      const changed=db.prepare("UPDATE package_reviews SET phase='sent' WHERE line=? AND dispatch=? AND phase='unknown'")
+        .run(line,input.tool_use_id).changes;
+      if(changed)db.prepare("INSERT OR IGNORE INTO reviewer_targets VALUES(?,?)").run(row.owner,hashEvent(r.agent_id));
     });}catch{/* Uncertain delivery stays recorded. */}
     return null;
   }
@@ -627,6 +643,7 @@ export function budgetHook(input,adapter,notice) {
   const merge=event==="PostToolUse" && /\bmerge\b/.test(input.tool_input?.command??input.tool_input?.cmd??"");
   if(!launch&&!completed&&!merge)return null;
   try {
+    if(launch&&kind==="followuptask"&&ordinaryFollowup(input))return null;
     const root=reviewRoot(input.cwd);
     if(!root)return launch && (!input.cwd||!existsSync(input.cwd)) ? deny(failed) : null;
     if(merge)finishMerge(input,lineId(root));
